@@ -5112,6 +5112,37 @@ class TelegramLoginAlertTests(TestCase):
         self._open_customer()
         self.assertIn(later.chat_id, [m.external_id for m in self._msgs()])   # …so a new one counts
 
+    def test_the_view_shows_the_choice_and_the_edit_page_changes_it(self):
+        from .models import TelegramChat
+        self.client.force_login(self.a)
+        view = self.client.get(reverse("user_profile")).content.decode()
+        self.assertIn("Login notifications", view)
+        self.assertNotIn('name="desktop"', view)                  # read-only there
+        self.assertIn(reverse("user_profile_edit") + "#notifications", view)
+        edit = self.client.get(reverse("user_profile_edit")).content.decode()
+        self.assertIn('id="tg-form"', edit)
+        # Its own form, after the profile form closes — never posted along with it.
+        closes = edit.index("</form>", edit.index('<form method="POST" class="gform">'))
+        self.assertGreater(edit.index('id="tg-form"'), closes)
+        # Mail on the left, Telegram on the right, in one section.
+        self.assertLess(edit.index('id="mail"'), edit.index('id="notifications"'))
+        self.assertIn('name="desktop"', edit)
+        mine = TelegramChat.objects.get(business=self.a)
+        self.assertNotIn(mine.chat_id, edit)                      # never the raw id
+
+    def test_saving_from_the_edit_page_answers_without_a_reload(self):
+        """A reload would throw away unsaved business details on the same page."""
+        self.client.force_login(self.a)
+        r = self.client.post(reverse("telegram_login_alerts"), {"desktop": "1"},
+                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+
+    def test_a_plain_save_returns_to_the_edit_page(self):
+        self.client.force_login(self.a)
+        r = self.client.post(reverse("telegram_login_alerts"), {"desktop": "1"})
+        self.assertRedirects(r, reverse("user_profile_edit"), fetch_redirect_response=False)
+
     def test_a_business_cannot_save_what_was_never_allowed(self):
         from .models import BusinessTelegram
         BusinessTelegram.objects.filter(user=self.a).update(login_alerts=False)
@@ -6302,6 +6333,797 @@ class StaffAppSwitchTests(TestCase):
         self.assertEqual([l["external_id"] for l in appusers.desired_links(person)],
                          ["gstsync"])
         self.assertTrue(appusers.can_use_app(person))
+
+
+class SecretBoxTests(TestCase):
+    """Encryption for secrets GSTSync must read back. Standard library only."""
+
+    def test_a_sealed_value_comes_back_unchanged(self):
+        from . import secretbox
+        for text in ("abcdefghijklmnop", "", "ரூ 4,500 — unicode too", "x" * 500):
+            self.assertEqual(secretbox.unseal(secretbox.seal(text)), text)
+
+    def test_the_stored_value_does_not_contain_the_secret(self):
+        from . import secretbox
+        sealed = secretbox.seal("abcdefghijklmnop")
+        self.assertTrue(sealed.startswith("s1:"))
+        self.assertNotIn("abcdefghijklmnop", sealed)
+
+    def test_sealing_twice_gives_different_text(self):
+        """A fresh nonce each time, so two businesses with the same password don't show it."""
+        from . import secretbox
+        self.assertNotEqual(secretbox.seal("same"), secretbox.seal("same"))
+
+    def test_an_altered_value_is_refused_not_misread(self):
+        from . import secretbox
+        sealed = secretbox.seal("abcdefghijklmnop")
+        flipped = sealed[:-6] + ("A" if sealed[-6] != "A" else "B") + sealed[-5:]
+        with self.assertRaises(secretbox.Unreadable):
+            secretbox.unseal(flipped)
+
+    def test_a_different_secret_key_cannot_read_it(self):
+        from . import secretbox
+        sealed = secretbox.seal("abcdefghijklmnop")
+        with self.settings(SECRET_KEY="a-completely-different-key-for-this-test"):
+            with self.assertRaises(secretbox.Unreadable):
+                secretbox.unseal(sealed)
+
+    def test_rubbish_is_refused(self):
+        from . import secretbox
+        for junk in ("", "plain", "s1:", "s1:not-base64!!", "s1:AAAA"):
+            with self.assertRaises(secretbox.Unreadable, msg=junk):
+                secretbox.unseal(junk)
+
+
+class BusinessMailTests(TestCase):
+    """A business's Gmail App Password: saved encrypted, never shown again, and proved by a
+    real test mail. Gmail itself is mocked here."""
+
+    APP_PW = "abcd efgh ijkl mnop"
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import UserProfile
+        cls.a, cls.b = _businesses("ALPHA", "BETA")
+        UserProfile.objects.filter(user=cls.a).update(business_email="alpha@gmail.com",
+                                                      business_brand="ALPHA")
+
+    def setUp(self):
+        self.client.force_login(self.a)
+        self.smtp = mock.patch("gstbillingapp.business_mail.smtplib.SMTP").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _profile(self, user=None):
+        from .models import UserProfile
+        return UserProfile.objects.get(user=user or self.a)
+
+    def _save(self, pw=None):
+        return self.client.post(reverse("mail_password"),
+                                {"app_password": self.APP_PW if pw is None else pw})
+
+    # ---- saving ----------------------------------------------------------- #
+    def test_it_is_stored_encrypted_without_the_spaces(self):
+        from . import secretbox
+        r = self._save()
+        self.assertEqual(r.status_code, 200)
+        stored = self._profile().smtp_password
+        self.assertNotIn("abcd", stored)
+        self.assertEqual(secretbox.unseal(stored), "abcdefghijklmnop")
+
+    def test_a_normal_google_password_is_refused(self):
+        """Only the 16-letter shape is accepted, so a real account password is never kept."""
+        for wrong in ("MyGooglePass@123", "abcdefgh", "abcd efgh ijkl mno1", ""):
+            r = self._save(wrong)
+            self.assertEqual(r.status_code, 400, wrong)
+        self.assertEqual(self._profile().smtp_password, "")
+
+    def test_it_is_never_shown_again(self):
+        self._save()
+        sealed = self._profile().smtp_password
+        for name in ("user_profile", "user_profile_edit"):
+            page = self.client.get(reverse(name)).content.decode()
+            self.assertNotIn("abcdefghijklmnop", page, name)
+            self.assertNotIn(sealed, page, name)                   # not even sealed
+        self.assertIn("saved", self.client.get(reverse("user_profile_edit")).content.decode())
+        self.assertNotIn("abcdefghijklmnop", self._save().content.decode())
+
+    # ---- where it lives --------------------------------------------------- #
+    def test_the_profile_page_only_shows_it(self):
+        """The view is read-only: status and the sending address, nothing to type into."""
+        self._save()
+        page = self.client.get(reverse("user_profile")).content.decode()
+        self.assertIn("Saved — not verified yet", page)
+        self.assertIn("alpha@gmail.com", page)
+        self.assertNotIn('id="app_password"', page)
+        self.assertNotIn('id="mail-verify"', page)
+        self.assertIn(reverse("user_profile_edit") + "#mail", page)  # where to change it
+
+    def test_the_edit_page_is_where_it_is_set(self):
+        page = self.client.get(reverse("user_profile_edit")).content.decode()
+        self.assertIn('id="app_password"', page)
+        self.assertIn('id="mail-verify"', page)
+        self.assertIn(reverse("mail_password"), page)
+
+    def test_the_mail_form_is_not_inside_the_profile_form(self):
+        """Saving the business details must never post the App Password along with them."""
+        page = self.client.get(reverse("user_profile_edit")).content.decode()
+        opens = page.index('<form method="POST" class="gform">')   # the profile form itself
+        closes = page.index("</form>", opens)                       # not the navbar's
+        self.assertGreater(page.index('id="app_password"'), closes)
+
+    def test_saving_a_new_one_clears_the_verified_stamp(self):
+        from django.utils import timezone
+        self._save()
+        type(self._profile()).objects.filter(user=self.a).update(smtp_verified_at=timezone.now())
+        self._save("qrst uvwx yzab cdef")
+        self.assertIsNone(self._profile().smtp_verified_at)
+
+    def test_it_can_be_removed(self):
+        self._save()
+        self.client.post(reverse("mail_password"), {"clear": "1"})
+        p = self._profile()
+        self.assertEqual(p.smtp_password, "")
+        self.assertIsNone(p.smtp_verified_at)
+
+    # ---- verifying -------------------------------------------------------- #
+    def test_verify_sends_a_test_mail_to_the_business_itself(self):
+        self._save()
+        r = self.client.post(reverse("mail_verify"))
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+        conn = self.smtp.return_value.__enter__.return_value
+        conn.starttls.assert_called_once()
+        conn.login.assert_called_once_with("alpha@gmail.com", "abcdefghijklmnop")
+        sent = conn.send_message.call_args.args[0]
+        self.assertEqual(sent["To"], "alpha@gmail.com")            # nobody else is mailed
+        self.assertIn("alpha@gmail.com", sent["From"])
+        self.assertIsNotNone(self._profile().smtp_verified_at)
+
+    def test_a_refused_sign_in_says_what_to_check(self):
+        import smtplib
+        self._save()
+        self.smtp.return_value.__enter__.return_value.login.side_effect = \
+            smtplib.SMTPAuthenticationError(535, b"Username and Password not accepted")
+        r = self.client.post(reverse("mail_verify"))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("refused the sign-in", r.json()["message"])
+        self.assertIsNone(self._profile().smtp_verified_at)
+
+    def test_gmail_unreachable_is_reported_not_crashed(self):
+        self._save()
+        self.smtp.side_effect = OSError("network unreachable")
+        r = self.client.post(reverse("mail_verify"))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Couldn't get through", r.json()["message"])
+
+    def test_verify_needs_a_password_first(self):
+        r = self.client.post(reverse("mail_verify"))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("No App Password", r.json()["message"])
+        self.smtp.assert_not_called()
+
+    def test_verify_needs_a_business_email(self):
+        self._save()
+        type(self._profile()).objects.filter(user=self.a).update(business_email="")
+        r = self.client.post(reverse("mail_verify"))
+        self.assertIn("business email", r.json()["message"])
+        self.smtp.assert_not_called()
+
+    def test_a_password_sealed_under_another_key_asks_to_re_enter(self):
+        """Called directly: a new SECRET_KEY also signs every session out, which is a
+        different thing to what is being tested here."""
+        from . import business_mail
+        self._save()
+        with self.settings(SECRET_KEY="moved-to-a-new-server-key"):
+            ok, message = business_mail.verify(self._profile())
+        self.assertFalse(ok)
+        self.assertIn("enter it again", message)
+        self.smtp.assert_not_called()
+
+    def test_changing_the_business_email_clears_the_verified_stamp(self):
+        from django.utils import timezone
+        self._save()
+        type(self._profile()).objects.filter(user=self.a).update(smtp_verified_at=timezone.now())
+        p = self._profile()
+        form = {"business_title": p.business_title or "ALPHA",
+                "business_email": "new-address@gmail.com"}
+        self.client.post(reverse("user_profile_edit"), form)
+        self.assertIsNone(self._profile().smtp_verified_at)
+
+    # ---- the edges -------------------------------------------------------- #
+    def test_each_business_has_its_own(self):
+        self._save()
+        self.assertEqual(self._profile(self.b).smtp_password, "")
+
+    def test_signing_in_is_required(self):
+        self.client.logout()
+        for name in ("mail_password", "mail_verify"):
+            self.assertEqual(self.client.post(reverse(name)).status_code, 302, name)
+
+    def test_the_console_data_page_never_shows_it(self):
+        from . import dbviewer
+        from .models import UserProfile
+        self.assertTrue(dbviewer.is_secret(UserProfile._meta.get_field("smtp_password")))
+
+
+class InvoiceMailTests(TestCase):
+    """A new invoice is mailed to the customer by itself — only if the customer has an email
+    and the business has mail set up. Gmail is mocked."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from . import secretbox
+        from .models import UserProfile
+        cls.a, cls.b = _businesses("ALPHA", "BETA")
+        UserProfile.objects.filter(user=cls.a).update(
+            business_email="alpha@gmail.com", business_brand="GOLD MEDAL",
+            smtp_password=secretbox.seal("abcdefghijklmnop"))
+        cls.with_email = Customer.objects.create(user=cls.a, customer_name="SRI RAM",
+                                                 customer_phone="9876500101",
+                                                 customer_email="sriram@example.com")
+        cls.no_email = Customer.objects.create(user=cls.a, customer_name="WALK IN",
+                                               customer_phone="9876500102")
+
+    def setUp(self):
+        self.smtp = mock.patch("gstbillingapp.business_mail.smtplib.SMTP").start()
+        self.addCleanup(mock.patch.stopall)
+        self.client.force_login(self.a)
+
+    def _conn(self):
+        return self.smtp.return_value.__enter__.return_value
+
+    def _invoice(self, customer=None, is_gst=True, number=101, user=None):
+        """Made the way the app makes one, committed, with its reply sent."""
+        from django.core.signals import request_finished
+        from .models import Invoice
+        data = {"customer_name": (customer or self.with_email).customer_name,
+                "items": [{"invoice_product": "MCB 32A", "invoice_model_no": "MCB-32",
+                           "invoice_hsn": "8536", "invoice_qty": "10",
+                           "invoice_rate_without_gst": 211.86, "invoice_amt_without_gst": 2118.6,
+                           "invoice_gst_percentage": "18", "invoice_discount": "0"}],
+                "invoice_total_amt_without_gst": 2118.6, "invoice_total_amt_cgst": 190.67,
+                "invoice_total_amt_sgst": 190.67, "invoice_total_amt_with_gst": 2500.0,
+                "invoice_round_off": 0.06}
+        with self.captureOnCommitCallbacks(execute=True):
+            inv = Invoice.objects.create(user=user or self.a, invoice_number=number,
+                                         invoice_date=datetime.date(2026, 12, 14),
+                                         invoice_customer=customer or self.with_email,
+                                         invoice_json=json.dumps(data), is_gst=is_gst)
+        request_finished.send(sender=self.__class__)   # the page has gone back
+        inv.refresh_from_db()
+        return inv
+
+    # ---- by itself -------------------------------------------------------- #
+    def test_a_new_invoice_is_mailed_to_the_customer(self):
+        inv = self._invoice()
+        self._conn().login.assert_called_once_with("alpha@gmail.com", "abcdefghijklmnop")
+        sent = self._conn().send_message.call_args.args[0]
+        self.assertEqual(sent["To"], "sriram@example.com")
+        self.assertIn("Tax Invoice 101", sent["Subject"])
+        self.assertIn("2,500.00", sent["Subject"])
+        self.assertEqual(inv.mail_sent_to, "sriram@example.com")
+        self.assertIsNotNone(inv.mail_sent_at)
+        self.assertFalse(inv.mail_pending)
+
+    def test_no_customer_email_means_no_mail_at_all(self):
+        inv = self._invoice(self.no_email)
+        self._conn().send_message.assert_not_called()
+        self.assertFalse(inv.mail_pending)           # and nothing queued for later
+
+    def test_no_mail_set_up_means_no_mail_at_all(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(smtp_password="")
+        inv = self._invoice()
+        self._conn().send_message.assert_not_called()
+        self.assertFalse(inv.mail_pending)
+
+    def test_existing_invoices_are_never_mailed_by_the_deploy(self):
+        """Only invoices made after this existed are ever queued — the cron finds nothing."""
+        from . import invoice_mail
+        from .models import Invoice
+        Invoice.objects.create(user=self.a, invoice_number=1, invoice_date=datetime.date(2025, 1, 1),
+                               invoice_customer=self.with_email, invoice_json="{}")
+        Invoice.objects.update(mail_pending=False)   # as old rows are after the migration
+        self.assertEqual(invoice_mail.send_pending(), 0)
+        self._conn().send_message.assert_not_called()
+
+    def test_the_mail_goes_once_even_if_the_cron_also_tries(self):
+        from . import invoice_mail
+        inv = self._invoice()
+        self.assertIsNone(invoice_mail.send_claimed(inv.id))     # already taken
+        self.assertEqual(invoice_mail.send_pending(), 0)
+        self.assertEqual(self._conn().send_message.call_count, 1)
+
+    @override_settings(CRON_KEY="k")
+    def test_the_cron_sends_one_whose_reply_never_finished(self):
+        from .models import Invoice
+        with self.captureOnCommitCallbacks(execute=False):      # the worker died first
+            inv = Invoice.objects.create(user=self.a, invoice_number=7,
+                                         invoice_date=datetime.date(2026, 12, 14),
+                                         invoice_customer=self.with_email, invoice_json="{}")
+        self.assertTrue(Invoice.objects.get(pk=inv.pk).mail_pending)
+        r = self.client.get(reverse("cron_syncup"), HTTP_X_CRON_KEY="k")
+        self.assertEqual(r.json()["invoice_mail"], 1)
+        self.assertIsNotNone(Invoice.objects.get(pk=inv.pk).mail_sent_at)
+
+    def test_a_failed_send_is_recorded_on_the_invoice(self):
+        import smtplib
+        self._conn().login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
+        inv = self._invoice()
+        self.assertIn("refused the sign-in", inv.mail_error)
+        self.assertIsNone(inv.mail_sent_at)
+
+    # ---- the invoice page ------------------------------------------------- #
+    def test_the_page_says_when_it_was_mailed_and_offers_send_again(self):
+        inv = self._invoice()
+        page = self.client.get(reverse("invoice_viewer", args=[inv.id])).content.decode()
+        self.assertIn("Mailed to <b>sriram@example.com</b>", page)
+        self.assertIn("Send again", page)
+
+    def test_the_page_says_no_email_and_offers_no_button(self):
+        inv = self._invoice(self.no_email)
+        page = self.client.get(reverse("invoice_viewer", args=[inv.id])).content.decode()
+        self.assertIn("No email on this customer", page)
+        self.assertNotIn('id="mail-btn"', page)
+
+    def test_sending_again_from_the_page(self):
+        inv = self._invoice()
+        r = self.client.post(reverse("invoice_mail_send", args=[inv.id]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["state"], "sent")
+        self.assertEqual(self._conn().send_message.call_count, 2)
+
+    def test_send_again_needs_an_email(self):
+        inv = self._invoice(self.no_email)
+        r = self.client.post(reverse("invoice_mail_send", args=[inv.id]))
+        self.assertEqual(r.status_code, 400)
+        self._conn().send_message.assert_not_called()
+
+    def test_another_business_cannot_mail_your_invoice(self):
+        inv = self._invoice()
+        self.client.force_login(self.b)
+        self.assertEqual(
+            self.client.post(reverse("invoice_mail_send", args=[inv.id])).status_code, 404)
+
+    def test_the_status_line_is_never_printed(self):
+        inv = self._invoice()
+        page = self.client.get(reverse("invoice_viewer", args=[inv.id])).content.decode()
+        line = page[page.index('id="mail-line"') - 60:page.index('id="mail-line"')]
+        self.assertIn("d-print-none", line + page[page.index('id="mail-line"'):][:120])
+
+    # ---- the mail itself -------------------------------------------------- #
+    def test_the_mail_carries_the_whole_invoice_both_ways(self):
+        self._invoice()
+        sent = self._conn().send_message.call_args.args[0]
+        html = sent.get_body(preferencelist=("html",)).get_content()
+        text = sent.get_body(preferencelist=("plain",)).get_content()
+        for bit in ("GOLD MEDAL", "SRI RAM", "MCB 32A", "8536", "2,118.60", "190.67", "2,500.00"):
+            self.assertIn(bit, html, bit)
+            self.assertIn(bit, text, bit)
+
+    def test_a_non_gst_invoice_reads_as_one(self):
+        self._invoice(is_gst=False, number=12)
+        sent = self._conn().send_message.call_args.args[0]
+        self.assertIn("Invoice INV-12", sent["Subject"])
+        self.assertNotIn("Tax Invoice", sent["Subject"])
+
+    def test_customer_text_is_escaped_in_the_html(self):
+        evil = Customer.objects.create(user=self.a, customer_name="<script>x</script>",
+                                       customer_phone="9876500103",
+                                       customer_email="evil@example.com")
+        self._invoice(evil)
+        html = self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("html",)).get_content()
+        self.assertNotIn("<script>x</script>", html)
+
+    # ---- how it reads ----------------------------------------------------- #
+    def _html(self):
+        return self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("html",)).get_content()
+
+    def test_the_customer_is_greeted_by_name_in_bold(self):
+        self._invoice()
+        self.assertIn('Dear <span style="font-weight:700;color:#0f172a;">SRI RAM</span>',
+                      self._html())
+
+    def test_it_is_signed_by_the_brand_then_the_business_name(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(business_title="SRI MANISH ENTERPRISES")
+        self._invoice()
+        html = self._html()
+        signoff = html[html.index("Regards,"):]
+        self.assertLess(signoff.index("GOLD MEDAL"), signoff.index("SRI MANISH ENTERPRISES"))
+        text = self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("plain",)).get_content()
+        self.assertIn("Regards,\nGOLD MEDAL\nSRI MANISH ENTERPRISES", text.replace("\r\n", "\n"))
+
+    def _post_to_ledger(self, inv, balance_before):
+        """As the invoice form does: the invoice goes on the customer's ledger before its
+        mail is built. An opening entry carries the earlier balance, so the ledger adds up
+        the way the delete view recomputes it — as the sum of its entries."""
+        from .models import Book, BookLog
+        book = Book.objects.create(user=self.a, customer=inv.invoice_customer,
+                                   current_balance=balance_before - 2500.0)
+        if balance_before:
+            # "Other" keeps the sign given; "Paid" would force an opening debt positive.
+            BookLog.objects.create(parent_book=book, change_type=3, change=balance_before,
+                                   is_active=True)
+        BookLog.objects.create(parent_book=book, change_type=1, change=-2500.0,
+                               associated_invoice=inv, is_active=True)
+
+    def _account(self, inv):
+        from . import invoice_mail
+        return invoice_mail.invoice_balance(inv, 2500.0)
+
+    def test_the_total_includes_this_invoice_and_says_so(self):
+        """Previous balance + this invoice = total, laid out so the invoice is visibly in it."""
+        from . import invoice_mail
+        inv = self._invoice()
+        self._post_to_ledger(inv, -12340.5)       # owed 12,340.50 before this invoice
+        account = self._account(inv)
+        self.assertEqual(account["previous"], {"amount": 12340.5, "kind": "owes"})
+        self.assertEqual(account["this"], 2500.0)
+        self.assertEqual(account["total"], {"amount": 14840.5, "kind": "owes"})
+        html = invoice_mail.build(inv, self._profile_a())[2]
+        for bit in ("Previous balance", "12,340.50", "This invoice", "2,500.00",
+                    "Total outstanding", "14,840.50"):
+            self.assertIn(bit, html, bit)
+
+    def test_an_invoice_on_the_ledger_is_never_counted_twice(self):
+        inv = self._invoice()
+        self._post_to_ledger(inv, -1000.0)
+        self.assertEqual(self._account(inv)["total"]["amount"], 3500.0)   # not 6,000
+
+    def test_an_invoice_missing_from_the_ledger_is_still_counted(self):
+        from .models import Book
+        inv = self._invoice()
+        Book.objects.create(user=self.a, customer=self.with_email, current_balance=-1000.0)
+        account = self._account(inv)
+        self.assertEqual(account["previous"]["amount"], 1000.0)
+        self.assertEqual(account["total"]["amount"], 3500.0)
+
+    def test_money_paid_ahead_is_taken_off(self):
+        inv = self._invoice()
+        self._post_to_ledger(inv, 500.0)           # 500 paid in advance before this
+        account = self._account(inv)
+        self.assertEqual(account["previous"], {"amount": 500.0, "kind": "advance"})
+        self.assertEqual(account["total"], {"amount": 2000.0, "kind": "owes"})
+
+    def test_an_advance_bigger_than_the_invoice_stays_an_advance(self):
+        inv = self._invoice()
+        self._post_to_ledger(inv, 5000.0)
+        self.assertEqual(self._account(inv)["total"], {"amount": 2500.0, "kind": "advance"})
+
+    def test_a_first_invoice_is_the_whole_balance(self):
+        inv = self._invoice()                      # no ledger yet: nothing owed before it
+        account = self._account(inv)
+        self.assertEqual(account["previous"], {"amount": 0.0, "kind": "clear"})
+        self.assertEqual(account["total"], {"amount": 2500.0, "kind": "owes"})
+
+    def _profile_a(self):
+        from .models import UserProfile
+        return UserProfile.objects.get(user=self.a)
+
+    # ---- cancelling a mailed invoice ------------------------------------- #
+    def test_the_invoice_mail_remembers_how_to_reply_to_it(self):
+        inv = self._invoice()
+        sent = self._conn().send_message.call_args.args[0]
+        self.assertEqual(inv.mail_message_id, sent["Message-ID"])
+        self.assertEqual(inv.mail_subject, sent["Subject"])
+
+    def test_deleting_a_mailed_invoice_replies_in_the_same_thread(self):
+        from .models import Invoice
+        inv = self._invoice()
+        original = self._conn().send_message.call_args.args[0]
+        r = self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id})
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(Invoice.objects.filter(pk=inv.pk).exists())
+        notice = self._conn().send_message.call_args.args[0]
+        self.assertEqual(notice["To"], "sriram@example.com")
+        self.assertEqual(notice["In-Reply-To"], original["Message-ID"])
+        self.assertEqual(notice["References"], original["Message-ID"])
+        self.assertEqual(notice["Subject"], "Re: " + original["Subject"])
+        body = notice.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("cancelled", body)
+        self.assertIn("101", body)
+
+    def _cancel_html(self):
+        return self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("html",)).get_content()
+
+    def test_the_cancellation_shows_the_invoice_coming_off_the_balance(self):
+        """The same statement as the invoice mail, the other way round."""
+        inv = self._invoice()
+        self._post_to_ledger(inv, -750.0)          # owed 750 before; 3,250 with the invoice
+        self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id, "book-del": "1"})
+        body = self._cancel_html()
+        for bit in ("Previous balance", "3,250.00", "Cancelled invoice No. 101", "2,500.00",
+                    "Total outstanding", "750.00"):
+            self.assertIn(bit, body, bit)
+        text = self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("plain",)).get_content()
+        self.assertIn("Cancelled invoice     - Rs. 2,500.00", text)
+
+    def test_kept_on_the_ledger_means_no_subtraction_is_claimed(self):
+        """Deleted with "Remove book deductions" unticked, the amount stays on the books — so
+        the mail shows the balance as it plainly stands, not a sum the books don't agree with."""
+        inv = self._invoice()
+        self._post_to_ledger(inv, -750.0)
+        self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id})   # no book-del
+        body = self._cancel_html()
+        self.assertNotIn("Cancelled invoice No.", body)
+        self.assertIn("Total outstanding", body)
+        self.assertIn("3,250.00", body)            # what the ledger still says
+
+    def test_the_statement_comes_with_a_convert_back_too(self):
+        inv = self._invoice()
+        self._post_to_ledger(inv, -750.0)
+        self.client.post(reverse("invoice_to_quotation", args=[inv.id]), {"mode": "move"})
+        body = self._cancel_html()
+        self.assertIn("Cancelled invoice No. 101", body)
+        self.assertIn("750.00", body)
+
+    def test_a_cancelled_invoice_that_leaves_an_advance_says_so(self):
+        inv = self._invoice()
+        self._post_to_ledger(inv, 400.0)           # 400 paid ahead, then a 2,500 invoice
+        self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id, "book-del": "1"})
+        body = self._cancel_html()
+        self.assertIn("2,100.00", body)            # what was owed with the invoice
+        self.assertIn("400.00 in advance", body)   # what's left once it's gone
+
+    def test_an_invoice_never_mailed_is_deleted_quietly(self):
+        inv = self._invoice(self.no_email)
+        self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id})
+        self._conn().send_message.assert_not_called()
+
+    def test_converting_back_to_a_quotation_also_tells_the_customer(self):
+        inv = self._invoice()
+        original = self._conn().send_message.call_args.args[0]
+        r = self.client.post(reverse("invoice_to_quotation", args=[inv.id]), {"mode": "move"})
+        self.assertTrue(r.json()["success"])
+        notice = self._conn().send_message.call_args.args[0]
+        self.assertEqual(notice["In-Reply-To"], original["Message-ID"])
+
+    def test_keeping_the_invoice_while_copying_sends_nothing(self):
+        inv = self._invoice()
+        self.client.post(reverse("invoice_to_quotation", args=[inv.id]), {"mode": "copy"})
+        self.assertEqual(self._conn().send_message.call_count, 1)    # just the invoice
+
+    def test_deleting_outside_the_business_screens_mails_nobody(self):
+        """A console purge deletes every invoice of a business. It must not mail every
+        customer that business ever had."""
+        inv = self._invoice()
+        inv.delete()
+        self.assertEqual(self._conn().send_message.call_count, 1)
+
+    def test_a_failed_cancellation_still_deletes_and_says_so(self):
+        import smtplib
+        from .models import Invoice
+        inv = self._invoice()
+        self._conn().send_message.side_effect = smtplib.SMTPServerDisconnected("gone")
+        r = self.client.post(reverse("invoice_delete"), {"invoice_id": inv.id}, follow=True)
+        self.assertFalse(Invoice.objects.filter(pk=inv.pk).exists())
+        self.assertContains(r, "cancellation couldn")
+
+    # ---- BCC -------------------------------------------------------------- #
+    def test_every_mail_carries_the_bcc(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(smtp_bcc="owner@example.com, ca@example.com")
+        self._invoice()
+        sent = self._conn().send_message.call_args.args[0]
+        self.assertEqual(sent["Bcc"], "owner@example.com, ca@example.com")
+        self.assertEqual(sent["To"], "sriram@example.com")
+
+    def test_the_bcc_is_saved_tidied_from_the_edit_page(self):
+        from .models import UserProfile
+        r = self.client.post(reverse("mail_bcc"), {"bcc": " owner@example.com ;owner@example.com, ca@example.com"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(UserProfile.objects.get(user=self.a).smtp_bcc,
+                         "owner@example.com, ca@example.com")
+
+    def test_a_bad_bcc_address_is_refused(self):
+        r = self.client.post(reverse("mail_bcc"), {"bcc": "owner@example.com, not-an-address"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("not-an-address", r.json()["error"])
+
+    def test_bcc_is_limited(self):
+        many = ", ".join("p%d@example.com" % i for i in range(6))
+        self.assertEqual(self.client.post(reverse("mail_bcc"), {"bcc": many}).status_code, 400)
+
+    def test_bcc_can_be_cleared(self):
+        from .models import UserProfile
+        self.client.post(reverse("mail_bcc"), {"bcc": "owner@example.com"})
+        self.client.post(reverse("mail_bcc"), {"bcc": ""})
+        self.assertEqual(UserProfile.objects.get(user=self.a).smtp_bcc, "")
+
+    def test_the_customer_is_not_also_copied_by_bcc(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(smtp_bcc="sriram@example.com")
+        self._invoice()
+        self.assertIsNone(self._conn().send_message.call_args.args[0]["Bcc"])
+
+
+class PaymentMailTests(TestCase):
+    """A receipt mailed to the customer when their payment comes to count on the books —
+    only if the customer has an email and the business has mail set up. Gmail is mocked."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from . import secretbox
+        from .models import Book, UserProfile
+        cls.a, = _businesses("ALPHA")
+        UserProfile.objects.filter(user=cls.a).update(
+            business_email="alpha@gmail.com", business_brand="GOLD MEDAL",
+            business_title="SRI MANISH ENTERPRISES", smtp_password=secretbox.seal("abcdefghijklmnop"))
+        cls.cust = Customer.objects.create(user=cls.a, customer_name="SRI RAM",
+                                           customer_phone="9876500201",
+                                           customer_email="sriram@example.com")
+        cls.no_email = Customer.objects.create(user=cls.a, customer_name="WALK IN",
+                                               customer_phone="9876500202")
+        cls.rep = Employee.objects.create(business=cls.a, name="RIZWAN", phone="9876500203")
+
+    def setUp(self):
+        self.smtp = mock.patch("gstbillingapp.business_mail.smtplib.SMTP").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _conn(self):
+        return self.smtp.return_value.__enter__.return_value
+
+    def _book(self, customer=None, owed=10000.0):
+        """A ledger that already shows `owed`, the way a real one adds up."""
+        from .models import Book, BookLog
+        book, _ = Book.objects.get_or_create(user=self.a, customer=customer or self.cust)
+        if owed:
+            BookLog.objects.create(parent_book=book, change_type=3, change=-owed)
+        from .utils import recalculate_book_current_balance
+        recalculate_book_current_balance(book)
+        return book
+
+    def _finish(self, book):
+        """As the views do: settle the ledger, then the page goes back."""
+        from django.core.signals import request_finished
+        from .utils import recalculate_book_current_balance
+        recalculate_book_current_balance(book)
+        request_finished.send(sender=self.__class__)
+
+    def _pay(self, book, amount=4000.0, active=True, change_type=0, note="Cash", by=None):
+        from .models import BookLog
+        with self.captureOnCommitCallbacks(execute=True):
+            entry = BookLog.objects.create(parent_book=book, change_type=change_type,
+                                           change=amount, description=note,
+                                           is_active=active, recorded_by=by)
+        self._finish(book)
+        entry.refresh_from_db()
+        return entry
+
+    def _html(self):
+        return self._conn().send_message.call_args.args[0].get_body(
+            preferencelist=("html",)).get_content()
+
+    # ---- when it goes ----------------------------------------------------- #
+    def test_a_payment_received_mails_a_receipt(self):
+        entry = self._pay(self._book(owed=10000.0), 4000.0)
+        sent = self._conn().send_message.call_args.args[0]
+        self.assertEqual(sent["To"], "sriram@example.com")
+        self.assertEqual(sent["Subject"], "Payment received — ₹4,000.00 — GOLD MEDAL")
+        self.assertIsNotNone(entry.mail_sent_at)
+        self.assertFalse(entry.mail_pending)
+
+    def test_the_receipt_shows_the_payment_coming_off_the_balance(self):
+        self._pay(self._book(owed=10000.0), 4000.0)
+        html = self._html()
+        for bit in ("Previous balance", "10,000.00", "Payment received", "4,000.00",
+                    "Total outstanding", "6,000.00", "Rupees Four Thousand Only",
+                    "Dear <span style=\"font-weight:700;color:#0f172a;\">SRI RAM</span>"):
+            self.assertIn(bit, html, bit)
+        signoff = html[html.index("Regards,"):]
+        self.assertLess(signoff.index("GOLD MEDAL"), signoff.index("SRI MANISH ENTERPRISES"))
+
+    def test_paying_more_than_owed_shows_an_advance(self):
+        self._pay(self._book(owed=1000.0), 1500.0)
+        self.assertIn("500.00 in advance", self._html())
+
+    def test_no_customer_email_means_no_receipt(self):
+        entry = self._pay(self._book(customer=self.no_email))
+        self._conn().send_message.assert_not_called()
+        self.assertFalse(entry.mail_pending)
+
+    def test_no_mail_set_up_means_no_receipt(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(smtp_password="")
+        entry = self._pay(self._book())
+        self._conn().send_message.assert_not_called()
+        self.assertFalse(entry.mail_pending)
+
+    # ---- staff payments --------------------------------------------------- #
+    def test_a_staff_payment_waiting_for_approval_sends_nothing_yet(self):
+        entry = self._pay(self._book(), active=False, by=self.rep)
+        self._conn().send_message.assert_not_called()
+        self.assertFalse(entry.mail_pending)
+
+    def test_approving_it_sends_the_receipt_and_says_who_collected(self):
+        from django.core.signals import request_finished
+        from .syncup_messages import approve_pending_payment
+        book = self._book()
+        entry = self._pay(book, active=False, note="Payment (mobile)", by=self.rep)
+        with self.captureOnCommitCallbacks(execute=True):
+            approve_pending_payment(entry)
+        request_finished.send(sender=self.__class__)
+        html = self._html()
+        self.assertIn("Collected by RIZWAN", html)
+        self.assertNotIn("Payment (mobile)", html)          # the app's stock note says nothing
+
+    def test_a_rejected_staff_payment_never_gets_a_receipt(self):
+        from .syncup_messages import delete_booklog
+        entry = self._pay(self._book(), active=False, by=self.rep)
+        with self.captureOnCommitCallbacks(execute=True):
+            delete_booklog(entry)
+        self._conn().send_message.assert_not_called()
+
+    # ---- what isn't a payment received ------------------------------------ #
+    def test_editing_a_payment_sends_no_second_receipt(self):
+        entry = self._pay(self._book())
+        with self.captureOnCommitCallbacks(execute=True):
+            entry.description = "Cash — corrected"
+            entry.save()
+        self._finish(entry.parent_book)
+        self.assertEqual(self._conn().send_message.call_count, 1)
+
+    def test_purchases_and_adjustments_send_nothing(self):
+        book = self._book()
+        self._pay(book, 500.0, change_type=1)               # a purchase
+        self._pay(book, 50.0, change_type=3)                # an adjustment
+        self._conn().send_message.assert_not_called()
+
+    def test_an_entry_cleared_to_paid_sends_a_receipt(self):
+        """The pending list's "mark as paid" — a cheque clearing, say."""
+        book = self._book()
+        entry = self._pay(book, 2500.0, change_type=3, note="Cheque 004512")
+        self._conn().send_message.assert_not_called()
+        with self.captureOnCommitCallbacks(execute=True):
+            entry.change_type = 0
+            entry.save()
+        self._finish(book)
+        self.assertIn("Cheque 004512", self._html())
+
+    # ---- safety ----------------------------------------------------------- #
+    def test_payments_already_on_the_books_are_never_mailed_by_the_deploy(self):
+        from . import payment_mail
+        from .models import BookLog
+        BookLog.objects.create(parent_book=self._book(), change_type=0, change=100)
+        BookLog.objects.update(mail_pending=False)          # as old rows are after the migration
+        self.assertEqual(payment_mail.send_pending(), 0)
+        self._conn().send_message.assert_not_called()
+
+    def test_the_receipt_goes_once_even_if_the_cron_also_tries(self):
+        from . import payment_mail
+        entry = self._pay(self._book())
+        self.assertIsNone(payment_mail.send_claimed(entry.id))
+        self.assertEqual(self._conn().send_message.call_count, 1)
+
+    @override_settings(CRON_KEY="k")
+    def test_the_cron_sends_one_whose_reply_never_finished(self):
+        from .models import BookLog
+        book = self._book()
+        with self.captureOnCommitCallbacks(execute=False):  # the worker died first
+            entry = BookLog.objects.create(parent_book=book, change_type=0, change=300)
+        self.assertTrue(BookLog.objects.get(pk=entry.pk).mail_pending)
+        r = self.client.get(reverse("cron_syncup"), HTTP_X_CRON_KEY="k")
+        self.assertEqual(r.json()["payment_mail"], 1)
+        self.assertIsNotNone(BookLog.objects.get(pk=entry.pk).mail_sent_at)
+
+    def test_a_failed_receipt_is_kept_on_the_entry(self):
+        import smtplib
+        self._conn().login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
+        entry = self._pay(self._book())
+        self.assertIn("refused the sign-in", entry.mail_error)
+        self.assertIsNone(entry.mail_sent_at)
+
+    def test_every_receipt_carries_the_bcc(self):
+        from .models import UserProfile
+        UserProfile.objects.filter(user=self.a).update(smtp_bcc="owner@example.com")
+        self._pay(self._book())
+        self.assertEqual(self._conn().send_message.call_args.args[0]["Bcc"], "owner@example.com")
 
 
 class DeviceNoteTests(TestCase):

@@ -66,6 +66,108 @@
         </div>
     </div></div>
 </form>
+
+{% comment %}Login notifications and Mail each save on their own, so they sit outside the
+profile form above — a form can't hold another form — and they save without reloading the
+page, so anything still unsaved in the business details isn't thrown away.{% endcomment %}
+<div class="formwrap gform" style="margin-top:16px">
+    <div class="section open">
+        <div class="sh"><span class="si a"><i class="fas fa-paper-plane"></i></span>
+            <div><h3 class="disp">Mail &amp; notifications</h3>
+                <div class="sd">Mail from your own Gmail{% if login_alerts %} · Telegram when someone signs in{% endif %}</div></div>
+            <i class="fas fa-chevron-down chev"></i></div>
+        <div class="body">
+            <div class="split2{% if not login_alerts %} one{% endif %}">
+
+                <div class="split-col" id="mail">
+                    <div class="split-h"><i class="fas fa-envelope"></i> Mail</div>
+                    <label style="margin-bottom:4px">Sends from</label>
+                    {% if user_profile.business_email %}
+                    <div style="font-weight:600;margin-bottom:12px">{{ user_profile.business_email }}</div>
+                    {% else %}
+                    <div class="mut" style="font-size:12.5px;margin-bottom:12px">
+                        No business email yet — add it under <b>Contact</b> above and save the profile.
+                        That's the Gmail account mail goes out from.</div>
+                    {% endif %}
+
+                    <label style="margin-bottom:6px">Status</label>
+                    <div id="mail-status" style="margin-bottom:14px">
+                        {% if user_profile.smtp_verified_at %}
+                        <span class="gbadge ok"><i class="fas fa-check"></i> Working</span>
+                        <span class="mut" style="font-size:12px">verified {{ user_profile.smtp_verified_at|date:"d M Y, h:i A" }}</span>
+                        {% elif user_profile.smtp_password %}
+                        <span class="gbadge low">Saved — not verified yet</span>
+                        {% else %}
+                        <span class="gbadge grey">Not set up</span>
+                        {% endif %}
+                    </div>
+
+                    <form id="mail-form" autocomplete="off">
+                        <label for="app_password" style="margin-bottom:6px">Gmail App Password</label>
+                        <input id="app_password" name="app_password" type="password"
+                               autocomplete="new-password" spellcheck="false"
+                               placeholder="{% if user_profile.smtp_password %}•••• saved — type a new one to replace it{% else %}abcd efgh ijkl mnop{% endif %}">
+                        <div class="mut" style="font-size:11.5px;margin:6px 0 12px">
+                            16 letters from your Google account → Security → 2-Step Verification → App passwords.
+                            Not your normal Google password.</div>
+                        <div style="display:flex;flex-wrap:wrap;gap:8px">
+                            <button class="gbtn gbtn-primary" type="submit"><i class="fas fa-check"></i> Save</button>
+                            <button class="gbtn" type="button" id="mail-verify" {% if not user_profile.smtp_password %}disabled{% endif %}>
+                                <i class="fas fa-paper-plane"></i> Verify</button>
+                            <button class="gbtn" type="button" id="mail-clear" {% if not user_profile.smtp_password %}hidden{% endif %}>
+                                <i class="fas fa-trash"></i> Remove</button>
+                        </div>
+                    </form>
+                    <div id="mail-msg" class="small" style="margin-top:10px"></div>
+
+                    <form id="bcc-form" autocomplete="off" style="margin-top:18px">
+                        <label for="bcc" style="margin-bottom:6px">BCC <span class="mut" style="font-weight:400">(optional)</span></label>
+                        <div style="display:flex;gap:8px">
+                            <input id="bcc" name="bcc" type="text" value="{{ user_profile.smtp_bcc }}"
+                                   placeholder="you@example.com" spellcheck="false" style="flex:1;min-width:0">
+                            <button class="gbtn" type="submit"><i class="fas fa-check"></i> Save</button>
+                        </div>
+                        <div class="mut" style="font-size:11.5px;margin-top:6px">
+                            A hidden copy of every mail goes here — invoices included. Customers never see it.
+                            Separate more than one with commas.</div>
+                    </form>
+                    <div id="bcc-msg" class="small" style="margin-top:8px"></div>
+                </div>
+
+                {% if login_alerts %}
+                <div class="split-col" id="notifications">
+                    <div class="split-h"><i class="fab fa-telegram"></i> Login notifications</div>
+                    <form id="tg-form" method="post" action="{% url 'telegram_login_alerts' %}">
+                        {% csrf_token %}
+                        <label style="margin-bottom:6px">Tell me about</label>
+                        <label class="small" style="display:block;margin:0 0 6px;font-weight:400">
+                            <input type="checkbox" name="desktop" value="1" {% if login_alerts.desktop %}checked{% endif %}>
+                            <b>Desktop</b> — you signing in to GSTSync on a computer</label>
+                        <label class="small" style="display:block;margin:0 0 14px;font-weight:400">
+                            <input type="checkbox" name="mobile" value="1" {% if login_alerts.mobile %}checked{% endif %}>
+                            <b>Mobile</b> — your customers and employees opening the SyncUp app</label>
+
+                        <label style="margin-bottom:6px">Send it to</label>
+                        {% for c in login_alerts.chats %}
+                        <label class="small" style="display:block;margin:0 0 6px;font-weight:400">
+                            <input type="checkbox" name="chats" value="{{ c.id }}" {% if c.on %}checked{% endif %}> {{ c.name }}</label>
+                        {% empty %}
+                        <div class="mut" style="font-size:12.5px">No Telegram group is set up for you yet — ask us to add one.</div>
+                        {% endfor %}
+
+                        <div class="mut" style="font-size:11.5px;margin:10px 0 12px">
+                            Each message says who signed in, at what time and on what device. Opening
+                            the app counts once per visit, and your own console sign-ins are never sent.</div>
+                        <button class="gbtn gbtn-primary" type="submit"><i class="fas fa-check"></i> Save</button>
+                        <span id="tg-msg" class="small" style="margin-left:10px"></span>
+                    </form>
+                </div>
+                {% endif %}
+
+            </div>
+        </div>
+    </div>
+</div>
 </div>
 {% endblock %}
 
@@ -132,6 +234,95 @@ function getLiveLocation() {
 }
 
 document.addEventListener("DOMContentLoaded", function () { initMap(); });
+</script>
+<script>
+/* Login notifications and Mail save without reloading the page, so anything still unsaved
+   in the business details above survives. Each updates its own section in place. */
+(function(){
+  var csrf = (document.querySelector('meta[name=csrf-token]')||{}).content || '';
+  function post(url, body){
+    return fetch(url, {method:'POST', body: body,
+                       headers:{'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest'}})
+      .then(function(res){ return res.json().then(function(d){ return {ok: res.ok, d: d}; }); });
+  }
+  function say(el, text, ok){ if(!el) return; el.textContent = text; el.style.color = ok ? '#15803d' : '#b91c1c'; }
+
+  // ---- Login notifications ----
+  var tg = document.getElementById('tg-form');
+  if(tg) tg.addEventListener('submit', function(e){
+    e.preventDefault();
+    var msg = document.getElementById('tg-msg');
+    post(tg.action, new FormData(tg))
+      .then(function(o){ say(msg, o.d.message || (o.ok ? 'Saved.' : 'Could not save.'), o.ok); })
+      .catch(function(){ say(msg, 'Could not save. Please try again.', false); });
+  });
+
+  // ---- BCC ----
+  var bccForm = document.getElementById('bcc-form');
+  if(bccForm) bccForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    var box = document.getElementById('bcc'), out = document.getElementById('bcc-msg');
+    var body = new FormData(); body.set('bcc', box.value);
+    post("{% url 'mail_bcc' %}", body).then(function(o){
+      if(o.ok) box.value = o.d.bcc;               // tidied: duplicates and spacing removed
+      say(out, o.d.message || o.d.error || '', o.ok);
+    }).catch(function(){ say(out, 'Could not save. Please try again.', false); });
+  });
+
+  // ---- Mail ----
+  var form = document.getElementById('mail-form');
+  if(!form) return;
+  var input = document.getElementById('app_password');
+  var verify = document.getElementById('mail-verify');
+  var clear = document.getElementById('mail-clear');
+  var status = document.getElementById('mail-status');
+  var msg = document.getElementById('mail-msg');
+
+  function show(state, when){
+    // What is stored now: nothing, a password not yet proved, or one that sent a test mail.
+    status.innerHTML = state === 'working'
+      ? '<span class="gbadge ok"><i class="fas fa-check"></i> Working</span> <span class="mut" style="font-size:12px">verified ' + (when || 'just now') + '</span>'
+      : state === 'failed' ? '<span class="gbadge out">Not working</span>'
+      : state === 'saved' ? '<span class="gbadge low">Saved — not verified yet</span>'
+      : '<span class="gbadge grey">Not set up</span>';
+    var saved = state !== 'none';
+    verify.disabled = !saved;
+    clear.hidden = !saved;
+    input.placeholder = saved ? '•••• saved — type a new one to replace it' : 'abcd efgh ijkl mnop';
+  }
+
+  form.addEventListener('submit', function(e){
+    e.preventDefault();
+    if(!input.value.trim()){ say(msg, 'Type the 16-letter App Password first.', false); return; }
+    var body = new FormData(); body.set('app_password', input.value);
+    post("{% url 'mail_password' %}", body).then(function(o){
+      input.value = '';                        // never left sitting in the page
+      say(msg, o.d.message || o.d.error || '', o.ok);
+      if(o.ok) show('saved');
+    }).catch(function(){ say(msg, 'Could not save. Please try again.', false); });
+  });
+
+  verify.addEventListener('click', function(){
+    var label = verify.innerHTML;
+    verify.disabled = true;
+    verify.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending…';
+    say(msg, '', true);
+    post("{% url 'mail_verify' %}", new FormData()).then(function(o){
+      say(msg, o.d.message || (o.ok ? 'Sent.' : 'It did not work.'), o.ok);
+      show(o.ok ? 'working' : 'failed', o.d.verified_at);
+    }).catch(function(){ say(msg, 'Could not reach the server. Please try again.', false); })
+      .then(function(){ verify.innerHTML = label; verify.disabled = false; });
+  });
+
+  clear.addEventListener('click', function(){
+    if(!confirm('Remove the saved App Password? Mail will stop being sent until you add one again.')) return;
+    var body = new FormData(); body.set('clear', '1');
+    post("{% url 'mail_password' %}", body).then(function(o){
+      say(msg, o.d.message || 'Removed.', o.ok);
+      if(o.ok) show('none');
+    });
+  });
+})();
 </script>
 {% endblock %}
 

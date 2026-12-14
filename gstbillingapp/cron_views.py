@@ -238,13 +238,22 @@ def syncup(request):
     summary, weekly overdue, tile subtitles), sends the outbox, and looks up Approve / Reject
     answers whose callback never arrived. Telegram reports whose time has come are queued in
     the same run (see telegram_reports.py)."""
-    from . import appusers, syncup_messages, telegram_reports
+    from . import appusers, invoice_mail, payment_mail, syncup_messages, telegram_reports
     from .syncup_client import is_configured
+    # Invoice and receipt mail go through each business's own Gmail, not SyncUp, so they
+    # are caught up whether or not SyncUp is set up. Normally there is nothing here: each
+    # mail goes straight after its page is sent, and this only picks up one that never went.
+    mailed = {}
+    for name, module in (("invoice_mail", invoice_mail), ("payment_mail", payment_mail)):
+        try:
+            mailed[name] = module.send_pending()
+        except Exception:                           # noqa: BLE001 — never fail the cron
+            mailed[name] = "error"
     if not is_configured():
-        return JsonResponse({"ok": True, "skipped": "not_configured"})
+        return JsonResponse({"ok": True, "skipped": "not_configured", **mailed})
     try:
         with job_lock("syncup"):
-            out = {"ok": True, "logins": appusers.retry_pending()}
+            out = {"ok": True, "logins": appusers.retry_pending(), **mailed}
             scheduled = syncup_messages.run_schedules()
             # Telegram reports are queued first, so anything due goes out in this same run.
             out["telegram"] = telegram_reports.run_due()

@@ -1,0 +1,21 @@
+{% load money %}{% autoescape off %}{% if customer.name %}Dear {{ customer.name }},{% else %}Hello,{% endif %}
+
+Thank you — we have received your payment. This receipt is for your records.
+
+PAYMENT RECEIPT {{ receipt }}  ·  {{ when|date:"d M Y" }}
+Amount received: Rs. {{ amount|inr }}{% if words %}  (Rupees {{ words }} Only){% endif %}
+{% if note %}Note: {{ note }}
+{% endif %}{% if collected_by %}Collected by: {{ collected_by }}
+{% endif %}
+YOUR ACCOUNT WITH US (as of {{ account.as_of }})
+Previous balance        Rs. {{ account.previous.amount|inr }}{% if account.previous.kind == 'advance' %} in advance{% endif %}
+Payment received      - Rs. {{ account.this|inr }}
+{% if account.total.kind == 'owes' %}Total outstanding       Rs. {{ account.total.amount|inr }}{% elif account.total.kind == 'advance' %}Total balance           Rs. {{ account.total.amount|inr }} in advance{% else %}Total balance           nothing outstanding{% endif %}
+
+Thank you for your prompt payment. For any question, simply reply to this email.
+
+Regards,
+{{ sign_brand }}{% if sign_title %}
+{{ sign_title }}{% endif %}{% if profile.business_phone %}
+{{ profile.business_phone }}{% endif %}
+{% endautoescape %}

@@ -45,6 +45,10 @@ urlpatterns = [
     path('profile', profile.user_profile, name='user_profile'),
     path('profile/edit', profile.user_profile_edit, name='user_profile_edit'),
     path('profile/change-password', profile.change_password, name='change_password'),
+    # Sending mail from the business's own Gmail: save the App Password, then prove it works.
+    path('profile/mail/password', profile.mail_password, name='mail_password'),
+    path('profile/mail/verify', profile.mail_verify, name='mail_verify'),
+    path('profile/mail/bcc', profile.mail_bcc, name='mail_bcc'),
 
     # Employee (mobile field-staff) management
     path('employees', employee.employees, name='employees'),
@@ -79,6 +83,9 @@ urlpatterns = [
     path('api/customer-insights/', insights.customer_insights, name='customer_insights'),
     path('api/today-summary/', insights.today_summary, name='today_summary'),
     path('invoices/<int:invoice_id>/assign-employee', invoices.invoice_assign_employee, name='invoice_assign_employee'),
+    # Mailing the invoice to the customer (it goes by itself when made; this is "send again").
+    path('invoices/<int:invoice_id>/mail', invoices.invoice_mail_send, name='invoice_mail_send'),
+    path('invoices/<int:invoice_id>/mail/status', invoices.invoice_mail_status, name='invoice_mail_status'),
 
     # Quotation URLs
     path('quotations/', quotation.quotations, name='quotations'),

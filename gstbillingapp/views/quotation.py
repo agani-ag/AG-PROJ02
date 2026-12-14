@@ -875,6 +875,10 @@ def invoice_to_quotation(request, invoice_id):
             # If this invoice was produced by converting a quotation, restore THAT
             # quotation rather than spawning a second one.
             source_q = Quotation.objects.filter(user=request.user, converted_invoice=invoice).first()
+            # The invoice is deleted below; a customer who was mailed it is told, in the
+            # same conversation. Taken now, while the invoice and its mail ID still exist.
+            from .. import invoice_mail
+            cancel_notice = invoice_mail.cancellation(invoice)
 
             remove_inventory_entries_for_invoice(invoice, request.user)
             remove_book_entries_for_invoice(invoice)
@@ -897,6 +901,8 @@ def invoice_to_quotation(request, invoice_id):
             messages.success(
                 request,
                 f'Invoice #{inv_no} converted back to Quotation #{quotation.quotation_number}.')
+            from .invoices import tell_customer_cancelled
+            tell_customer_cancelled(request, cancel_notice)
             return JsonResponse({
                 'success': True,
                 'mode': 'move',

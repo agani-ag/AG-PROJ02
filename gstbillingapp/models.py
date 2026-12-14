@@ -30,6 +30,16 @@ class UserProfile(models.Model):
     # default ON (only those with mobile-enabled customers are affected at all), while a
     # business created from the console starts OFF (see console_ops.create_business).
     customer_app_enabled = models.BooleanField(default=True)
+    # Sending mail from the business's own Gmail (business_email) with a Google App Password.
+    # Encrypted, never hashed — SMTP needs the real value back (see secretbox.py) — and
+    # write-only on the page: it is never shown again once saved.
+    smtp_password = models.TextField(blank=True, default="")
+    # When the Verify button last got a test mail through. Cleared whenever the address or
+    # the password changes, so "verified" always describes what is saved now.
+    smtp_verified_at = models.DateTimeField(null=True, blank=True)
+    # A hidden copy of every mail the business sends — invoices and all — to one or more
+    # addresses, comma-separated. Customers never see it.
+    smtp_bcc = models.CharField(max_length=500, blank=True, default="")
 
     def save(self, *args, **kwargs):
         if self.business_title:
@@ -129,6 +139,17 @@ class Invoice(models.Model):
         'Employee', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices'
     )
     assigned_employee_at = models.DateTimeField(null=True, blank=True)
+    # Mailing the invoice to the customer (invoice_mail.py). `mail_pending` is set only when
+    # an invoice is created after this existed and can actually be mailed, so deploying it
+    # never sends the back catalogue to anybody.
+    mail_pending = models.BooleanField(default=False)
+    mail_sent_at = models.DateTimeField(null=True, blank=True)
+    mail_sent_to = models.CharField(max_length=254, blank=True, default="")
+    mail_error = models.CharField(max_length=300, blank=True, default="")
+    # The last invoice mail's Message-ID and subject. A cancellation replies to them, which
+    # is what puts it in the same conversation in the customer's mailbox.
+    mail_message_id = models.CharField(max_length=255, blank=True, default="")
+    mail_subject = models.CharField(max_length=255, blank=True, default="")
 
     def __str__(self):
         return str(self.invoice_number) + " | " + str(self.invoice_date)
@@ -388,6 +409,12 @@ class BookLog(models.Model):
     recorded_by = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name='+')
     is_active = models.BooleanField(default=True)
+    # The "payment received" mail to the customer (payment_mail.py). Pending is set only
+    # when a payment comes to count after this existed and can be mailed, so deploying it
+    # never mails anybody about payments already on the books.
+    mail_pending = models.BooleanField(default=False)
+    mail_sent_at = models.DateTimeField(null=True, blank=True)
+    mail_error = models.CharField(max_length=300, blank=True, default="")
 
     def save(self, *args, **kwargs):
         if self.createdby:

@@ -55,8 +55,12 @@ def login_alerts_save(request):
     row.save(update_fields=["notify_desktop", "notify_mobile"])
     # Every group ticked is the same as none picked: it keeps following the group list.
     row.alert_chats.set([] if len(picked) == len(mine) else picked)
+    # The edit page saves this without reloading, so unsaved changes to the business details
+    # on the same page aren't thrown away. A plain form post still lands back on that page.
+    if request.headers.get("x-requested-with") == "XMLHttpRequest":
+        return JsonResponse({"ok": True, "message": "Login notifications saved."})
     messages.success(request, "Login notifications saved.")
-    return redirect("user_profile")
+    return redirect("user_profile_edit")
 
 
 def _ids(values):

@@ -268,10 +268,28 @@
 			</div>
 		</div>
 	</div>
+	{% comment %}Mail to the customer. A new invoice is mailed by itself; this line says what
+	happened, and the envelope button sends it — or sends it again. Neither is ever printed.{% endcomment %}
+	<div id="mail-line" class="d-print-none text-right" data-state="{{ mail.state }}"
+	     style="margin:8px 5px 6px;font-size:13px;color:#5b6472;">
+		{% if mail.state == 'sent' %}<i class="fas fa-circle-check" style="color:#16a34a"></i> Mailed to <b>{{ mail.sent_to }}</b> · {{ mail.sent_at }}
+		{% elif mail.state == 'sending' %}<i class="fas fa-spinner fa-spin"></i> Mailing to <b>{{ mail.to }}</b>…
+		{% elif mail.state == 'failed' %}<i class="fas fa-circle-exclamation" style="color:#dc2626"></i> Not mailed — {{ mail.error }}
+		{% elif mail.state == 'not_sent' %}<i class="far fa-envelope"></i> Not mailed to <b>{{ mail.to }}</b> yet
+		{% elif mail.state == 'not_set_up' %}<i class="far fa-envelope"></i> Mail isn't set up — <a href="{% url 'user_profile_edit' %}#mail">set it up</a> to mail invoices to customers
+		{% else %}<i class="far fa-envelope"></i> No email on this customer — not mailed
+		{% endif %}
+	</div>
 	<div class="text-right" style="margin-right: 5px;">
 		<button onclick="window.print();" title="Print Invoice" class="btn btn-primary btn-curve d-print-none"><i class="fas fa-print"></i></button>
 		{% if invoice_data.customer_phone %}
 			<button onclick="shareInvoiceWhatsApp();" title="Send to customer on WhatsApp" class="btn btn-success btn-curve d-print-none"><i class="fab fa-whatsapp"></i></button>
+		{% endif %}
+		{% if mail.state != 'no_email' and mail.state != 'not_set_up' %}
+			<button id="mail-btn" onclick="sendInvoiceMail();" class="btn btn-secondary btn-curve d-print-none"
+			        title="Mail this invoice to {{ mail.to }}" {% if not mail.can_send %}disabled{% endif %}>
+				<i class="fas fa-envelope"></i> <span class="d-none d-md-inline" id="mail-btn-label">{% if mail.state == 'sent' %}Send again{% else %}Send mail{% endif %}</span>
+			</button>
 		{% endif %}
 		{% if has_employees %}
 			<button onclick="mapInvoiceToEmployee();" class="btn btn-warning btn-curve d-print-none" title="{% if assigned_employee %}Assigned to {{ assigned_employee.name }} — tap to change{% else %}Relate this invoice to a staff member{% endif %}">
@@ -281,6 +299,68 @@
 		<button onclick="invoiceToQuotation();" class="btn btn-info btn-curve d-print-none" title="Convert this invoice back to a quotation"><i class="fas fa-exchange-alt"></i> <span class="d-none d-md-inline">To Quotation</span></button>
 		<a href="{% url 'invoices' %}" class="btn btn-danger btn-curve d-print-none" title="Cancel Invoice"><i class="fas fa-times"></i></a>
 	</div>
+
+	<script>
+	/* Mail to the customer. Addresses and errors are set as text, never as HTML — a
+	   customer's email is something anybody could have typed. */
+	(function(){
+		var SEND = "{% url 'invoice_mail_send' invoice.id %}";
+		var STATUS = "{% url 'invoice_mail_status' invoice.id %}";
+		var line = document.getElementById('mail-line');
+		var btn = document.getElementById('mail-btn');
+		var polls = 0;
+
+		function icon(cls, color){
+			var i = document.createElement('i'); i.className = cls;
+			if(color) i.style.color = color;
+			return i;
+		}
+		function bold(text){ var b = document.createElement('b'); b.textContent = text; return b; }
+
+		function draw(s){
+			if(!line) return;
+			line.textContent = '';
+			line.setAttribute('data-state', s.state);
+			var parts;
+			if(s.state === 'sent') parts = [icon('fas fa-circle-check', '#16a34a'), ' Mailed to ', bold(s.sent_to), ' · ' + s.sent_at];
+			else if(s.state === 'sending') parts = [icon('fas fa-spinner fa-spin'), ' Mailing to ', bold(s.to), '…'];
+			else if(s.state === 'failed') parts = [icon('fas fa-circle-exclamation', '#dc2626'), ' Not mailed — ' + s.error];
+			else parts = [icon('far fa-envelope'), ' Not mailed to ', bold(s.to), ' yet'];
+			parts.forEach(function(p){ line.appendChild(typeof p === 'string' ? document.createTextNode(p) : p); });
+			if(btn){
+				btn.disabled = !s.can_send;
+				var label = document.getElementById('mail-btn-label');
+				if(label) label.textContent = s.state === 'sent' ? 'Send again' : 'Send mail';
+			}
+		}
+
+		// A just-made invoice is mailed straight after its page is sent; watch it land.
+		function watch(){
+			if(polls++ > 20) return;
+			fetch(STATUS, {credentials: 'same-origin'}).then(function(r){ return r.json(); })
+				.then(function(s){ draw(s); if(s.state === 'sending') setTimeout(watch, 2500); })
+				.catch(function(){});
+		}
+		if(line && line.getAttribute('data-state') === 'sending') setTimeout(watch, 1500);
+
+		window.sendInvoiceMail = function(){
+			var again = line && line.getAttribute('data-state') === 'sent';
+			var go = function(){
+				var csrf = (document.querySelector('meta[name=csrf-token]')||{}).content || '';
+				draw({state: 'sending', to: btn ? btn.title.replace('Mail this invoice to ', '') : '', can_send: false});
+				fetch(SEND, {method: 'POST', credentials: 'same-origin',
+				             headers: {'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest'}})
+					.then(function(r){ return r.json(); })
+					.then(function(s){ draw(s); })
+					.catch(function(){ draw({state: 'failed', error: 'could not reach the server', can_send: true}); });
+			};
+			if(!again){ go(); return; }
+			Swal.fire({title: 'Send it again?', text: 'The customer already has this invoice by mail.',
+			           icon: 'question', showCancelButton: true, confirmButtonText: 'Send again',
+			           confirmButtonColor: '#2563eb'}).then(function(r){ if(r.isConfirmed) go(); });
+		};
+	})();
+	</script>
 
 	<!-- Convert this invoice back to a quotation: delete-&-move, or keep-&-duplicate. -->
 	<script>

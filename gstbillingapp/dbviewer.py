@@ -29,7 +29,10 @@ from django.forms import modelform_factory
 # Never rendered, never written. Matched on the exact field name — "token_version" is an
 # ordinary integer and stays editable, "token" is somebody's session and does not.
 SECRET_FIELDS = {"password", "partner_key", "signing_secret", "digest", "token", "api_key",
-                 "secret", "passkey"}
+                 "secret", "passkey",
+                 # A business's Gmail App Password. Encrypted at rest, but the sealed value is
+                 # still not something to put on a page or accept back from a form.
+                 "smtp_password"}
 
 # Editable, but the app writes these itself: changing one by hand overrides bookkeeping.
 COMPUTED_FIELDS = {"current_balance", "token_version", "mobile_token_version", "link_keys",

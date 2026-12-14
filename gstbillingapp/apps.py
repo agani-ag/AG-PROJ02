@@ -12,3 +12,9 @@ class GstbillingappConfig(AppConfig):
         from . import syncup_messages  # noqa: F401
         # Connects the desktop sign-in hook that announces logins to Telegram.
         from . import telegram_alerts  # noqa: F401
+        # Runs slow work (mail) once a page has gone back to the browser — no threads here.
+        from . import after_reply  # noqa: F401
+        # Mails each new invoice to the customer, once its page has gone back to the browser.
+        from . import invoice_mail  # noqa: F401
+        # Mails the customer a receipt when a payment comes to count on the books.
+        from . import payment_mail  # noqa: F401

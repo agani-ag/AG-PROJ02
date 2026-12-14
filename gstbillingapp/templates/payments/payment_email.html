@@ -1,0 +1,123 @@
+{% load money %}{% comment %}The receipt a customer gets when their payment is received.
+
+One of a family with the invoice and cancellation mails — same header, same account
+statement, same sign-off — so a customer's correspondence with the business reads as one.
+Green is what says "this is money in".
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<title>Payment received — {{ business }}</title>
+</head>
+<body style="margin:0;padding:0;background:#f3f5f9;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Thank you — we've received your payment of ₹{{ amount|inr }}.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f5f9;">
+<tr><td align="center" style="padding:28px 12px;">
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       style="max-width:640px;background:#ffffff;border:1px solid #e6e9ef;border-radius:14px;overflow:hidden;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <tr><td style="height:4px;background:#16a34a;font-size:0;line-height:0;">&nbsp;</td></tr>
+
+  {# ---------------- Header ---------------- #}
+  <tr><td style="padding:26px 30px 18px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+      <tr>
+        <td valign="top" style="padding-right:12px;">
+          <div style="font-size:20px;font-weight:700;line-height:1.25;color:#0f172a;">{{ business }}</div>
+          {% if profile.business_title and profile.business_brand and profile.business_title != profile.business_brand %}
+          <div style="font-size:12.5px;color:#5b6472;margin-top:2px;">{{ profile.business_title }}</div>
+          {% endif %}
+          {% if profile.business_address %}<div style="font-size:12.5px;color:#5b6472;line-height:1.5;margin-top:6px;">{{ profile.business_address|linebreaksbr }}</div>{% endif %}
+          <div style="font-size:12.5px;color:#5b6472;line-height:1.5;">
+            {% if profile.business_phone %}{{ profile.business_phone }}{% endif %}{% if profile.business_phone and profile.business_email %} &middot; {% endif %}{% if profile.business_email %}{{ profile.business_email }}{% endif %}
+          </div>
+          {% if profile.business_gst %}<div style="font-size:12.5px;color:#5b6472;">GSTIN {{ profile.business_gst }}</div>{% endif %}
+        </td>
+        <td valign="top" align="right" style="white-space:nowrap;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#16a34a;">Payment receipt</div>
+          <div style="font-size:15px;font-weight:700;color:#0f172a;margin-top:4px;">No. {{ receipt }}</div>
+          <div style="font-size:12.5px;color:#5b6472;margin-top:2px;">{{ when|date:"d M Y" }}</div>
+        </td>
+      </tr>
+    </table>
+  </td></tr>
+
+  {# ---------------- Greeting ---------------- #}
+  <tr><td style="padding:0 30px 18px;font-size:14px;line-height:1.6;color:#334155;">
+    {% if customer.name %}Dear <span style="font-weight:700;color:#0f172a;">{{ customer.name }}</span>,{% else %}Hello,{% endif %}<br>
+    Thank you — we have received your payment. This receipt is for your records.
+  </td></tr>
+
+  {# ---------------- The amount, and the account it leaves ---------------- #}
+  <tr><td style="padding:0 30px 22px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+           style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;">
+      <tr>
+        <td style="padding:14px 18px;">
+          <div style="font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:#15803d;">Amount received</div>
+          <div style="font-size:26px;font-weight:700;color:#14532d;margin-top:2px;">&#8377;&nbsp;{{ amount|inr }}</div>
+          {% if words %}<div style="font-size:12px;color:#166534;margin-top:2px;">Rupees {{ words }} Only</div>{% endif %}
+        </td>
+        <td align="right" valign="middle" style="padding:14px 18px;">
+          <div style="font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:#15803d;">Received on</div>
+          <div style="font-size:14px;font-weight:700;color:#14532d;margin-top:2px;white-space:nowrap;">{{ when|date:"d M Y" }}</div>
+        </td>
+      </tr>
+      {% if note or collected_by %}
+      <tr>
+        <td colspan="2" style="padding:10px 18px;border-top:1px solid #bbf7d0;font-size:12.5px;color:#166534;">
+          {% if note %}{{ note }}{% endif %}{% if note and collected_by %} &middot; {% endif %}{% if collected_by %}Collected by {{ collected_by }}{% endif %}
+        </td>
+      </tr>
+      {% endif %}
+    </table>
+  </td></tr>
+
+  <tr><td style="padding:0 30px 22px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+           style="background:#f5f8fc;border:1px solid #e8ecf3;border-radius:10px;">
+      <tr><td style="padding:12px 18px 14px;">
+        <div style="font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:#94a3b8;margin-bottom:8px;">Your account with us</div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+          <tr>
+            <td style="padding:2px 0;font-size:12.5px;color:#5b6472;">Previous balance</td>
+            <td align="right" style="padding:2px 0;white-space:nowrap;font-size:13px;color:#334155;">
+              &#8377;&nbsp;{{ account.previous.amount|inr }}{% if account.previous.kind == 'advance' %} <span style="color:#15803d;">in advance</span>{% endif %}</td>
+          </tr>
+          <tr>
+            <td style="padding:2px 0;font-size:12.5px;color:#5b6472;">Payment received</td>
+            <td align="right" style="padding:2px 0;white-space:nowrap;font-size:13px;color:#15803d;">&minus;&nbsp;&#8377;&nbsp;{{ account.this|inr }}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 0 0;border-top:1px dashed #d8dee8;font-size:13.5px;font-weight:700;color:#0f172a;">
+              {% if account.total.kind == 'owes' %}Total outstanding{% else %}Total balance{% endif %}
+              <span style="font-weight:400;font-size:11.5px;color:#94a3b8;">· as of {{ account.as_of }}</span></td>
+            <td align="right" style="padding:8px 0 0;border-top:1px dashed #d8dee8;white-space:nowrap;font-size:15px;font-weight:700;color:{% if account.total.kind == 'owes' %}#b91c1c{% elif account.total.kind == 'advance' %}#15803d{% else %}#0f172a{% endif %};">
+              {% if account.total.kind == 'clear' %}Nothing outstanding{% else %}&#8377;&nbsp;{{ account.total.amount|inr }}{% if account.total.kind == 'advance' %} in advance{% endif %}{% endif %}</td>
+          </tr>
+        </table>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  {# ---------------- Sign-off ---------------- #}
+  <tr><td style="padding:0 30px 28px;font-size:14px;line-height:1.6;color:#334155;">
+    Thank you for your prompt payment. For any question, simply reply to this email.<br><br>
+    Regards,<br>
+    <span style="font-weight:700;color:#0f172a;">{{ sign_brand }}</span>
+    {% if sign_title %}<br><span style="font-size:13px;color:#5b6472;">{{ sign_title }}</span>{% endif %}
+  </td></tr>
+</table>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;">
+  <tr><td align="center" style="padding:16px 20px 0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:11.5px;line-height:1.6;color:#94a3b8;">
+    This receipt was sent by {{ business }}{% if profile.business_phone %} &middot; {{ profile.business_phone }}{% endif %}.
+  </td></tr>
+</table>
+
+</td></tr>
+</table>
+</body>
+</html>

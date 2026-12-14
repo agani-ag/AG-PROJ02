@@ -1,0 +1,18 @@
+{% load money %}{% autoescape off %}{% if customer %}Dear {{ customer }},{% else %}Hello,{% endif %}
+
+Please note that {{ kind|lower }} No. {{ number }} dated {{ date|date:"d M Y" }}, sent to you earlier, has been CANCELLED and should be treated as void.
+
+Cancelled {{ kind|lower }}: No. {{ number }} for Rs. {{ total|inr }}
+{% if account %}
+YOUR ACCOUNT WITH US (as of {{ account.as_of }})
+{% if account.removed %}Previous balance        Rs. {{ account.previous.amount|inr }}{% if account.previous.kind == 'advance' %} in advance{% endif %}
+Cancelled invoice     - Rs. {{ account.this|inr }}
+{% endif %}{% if account.total.kind == 'owes' %}Total outstanding       Rs. {{ account.total.amount|inr }}{% elif account.total.kind == 'advance' %}Total balance           Rs. {{ account.total.amount|inr }} in advance{% else %}Total balance           nothing outstanding{% endif %}
+{% endif %}
+We're sorry for any confusion. For any question, simply reply to this email.
+
+Regards,
+{{ sign_brand }}{% if sign_title %}
+{{ sign_title }}{% endif %}{% if profile.business_phone %}
+{{ profile.business_phone }}{% endif %}
+{% endautoescape %}

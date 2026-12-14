@@ -1,0 +1,41 @@
+{% load money %}{% autoescape off %}{% if customer.name %}Dear {{ customer.name }},{% else %}Hello,{% endif %}
+
+Thank you for your business. Your {{ kind|lower }} is below for your records.
+
+{{ kind|upper }} {{ number }}  ·  {{ invoice.invoice_date|date:"d M Y" }}
+Total: Rs. {{ totals.total|inr }}{% if words %}  (Rupees {{ words }} Only){% endif %}
+
+From: {{ business }}{% if profile.business_gst %}  ·  GSTIN {{ profile.business_gst }}{% endif %}
+To:   {{ customer.name }}{% if customer.gst %}  ·  GSTIN {{ customer.gst }}{% endif %}
+
+ITEMS
+{% for line in lines %}{{ forloop.counter }}. {% if line.model %}{{ line.model }} · {% endif %}{{ line.name }}
+   {{ line.qty }} x Rs. {{ line.rate|inr }} = Rs. {{ line.amount|inr }}{% if line.hsn or invoice.is_gst or line.discount %}  ({% if line.hsn %}HSN {{ line.hsn }}{% endif %}{% if invoice.is_gst %}{% if line.hsn %} · {% endif %}GST {{ line.gst }}%{% endif %}{% if line.discount %} · Disc {{ line.discount }}%{% endif %}){% endif %}
+{% endfor %}
+{% if invoice.is_gst %}Taxable value   Rs. {{ totals.taxable|inr }}
+{% if igst %}IGST            Rs. {{ totals.igst|inr }}
+{% else %}CGST            Rs. {{ totals.cgst|inr }}
+SGST            Rs. {{ totals.sgst|inr }}
+{% endif %}{% else %}Subtotal        Rs. {{ totals.taxable|inr }}
+{% endif %}{% if totals.round_off %}Round off       {{ totals.round_off|inr }}
+{% endif %}TOTAL           Rs. {{ totals.total|inr }}
+
+YOUR ACCOUNT WITH US (as of {{ account.as_of }})
+Previous balance   Rs. {{ account.previous.amount|inr }}{% if account.previous.kind == 'advance' %} in advance{% endif %}
+This invoice     + Rs. {{ account.this|inr }}
+{% if account.total.kind == 'owes' %}Total outstanding  Rs. {{ account.total.amount|inr }}{% elif account.total.kind == 'advance' %}Total balance      Rs. {{ account.total.amount|inr }} in advance{% else %}Total balance      nothing outstanding{% endif %}
+{% if bank %}
+PAYMENT DETAILS
+{% if bank.account_name %}Account name: {{ bank.account_name }}
+{% endif %}{% if bank.account_number %}Account no.:  {{ bank.account_number }}
+{% endif %}{% if bank.bank_name %}Bank:         {{ bank.bank_name }}{% if bank.branch_name %}, {{ bank.branch_name }}{% endif %}
+{% endif %}{% if bank.ifsc_code %}IFSC:         {{ bank.ifsc_code }}
+{% endif %}{% if bank.upi_id %}UPI:          {{ bank.upi_id }}
+{% endif %}{% endif %}
+For any question about this invoice, simply reply to this email.
+
+Regards,
+{{ sign_brand }}{% if sign_title %}
+{{ sign_title }}{% endif %}{% if profile.business_phone %}
+{{ profile.business_phone }}{% endif %}
+{% endautoescape %}

@@ -41,6 +41,8 @@ md/
 .env
 .env.local
 .env.*.local
+google-oauth-client.json
+google-service-account.json
 
 # ========================
 # Distribution / Build

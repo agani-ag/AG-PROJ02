@@ -5,6 +5,9 @@ from django.db.models import Max, Sum, Q
 from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+from .. import invoice_mail
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import render, redirect, get_object_or_404
 
@@ -472,7 +475,33 @@ def invoice_viewer(request, invoice_id):
         context['invoice_json_pretty'] = json.dumps(context['invoice_data'], indent=2, ensure_ascii=False)
         context['has_backup'] = bool(invoice_obj.invoice_json_backup)
 
+    # The mail line and button: sent and when, sending now, or why it can't go.
+    context['mail'] = invoice_mail.status(invoice_obj, user_profile)
+
     return render(request, 'invoices/invoice_printer.html', context)
+
+
+@login_required
+@require_POST
+def invoice_mail_send(request, invoice_id):
+    """Mail this invoice to the customer now — the first time, or again."""
+    invoice = get_object_or_404(Invoice.objects.select_related('invoice_customer'),
+                                user=request.user, id=invoice_id)
+    # Still queued from when it was made? Take it over, so it can't go twice.
+    if invoice.mail_pending:
+        Invoice.objects.filter(pk=invoice.pk).update(mail_pending=False)
+    ok, message = invoice_mail.deliver(invoice)
+    invoice.refresh_from_db()
+    return JsonResponse({'ok': ok, 'message': message, **invoice_mail.status(invoice)},
+                        status=200 if ok else 400)
+
+
+@login_required
+def invoice_mail_status(request, invoice_id):
+    """For the invoice page while a just-made invoice's mail is on its way."""
+    invoice = get_object_or_404(Invoice.objects.select_related('invoice_customer'),
+                                user=request.user, id=invoice_id)
+    return JsonResponse(invoice_mail.status(invoice))
 
 
 @login_required
@@ -591,12 +620,32 @@ def invoice_json_restore(request, invoice_id):
     return JsonResponse({'success': True, 'message': 'Original restored.' + (' Re-reflected.' if reflect else '')})
 
 
+def tell_customer_cancelled(request, notice):
+    """After a mailed invoice is deleted, say so to its customer — as a reply in the same
+    conversation — and tell the person who deleted it whether that worked.
+
+    Called from the two places a business deletes an invoice, not from a model signal: a
+    signal would also fire when the console purges a whole business, and mail every one of
+    its customers."""
+    result = invoice_mail.send_cancellation(notice)
+    if result is None:
+        return                                  # never mailed, so nothing to take back
+    ok, message = result
+    if ok:
+        messages.info(request, message)
+    else:
+        messages.warning(request, "The invoice is deleted, but the cancellation couldn't be "
+                                  "mailed: %s" % message)
+
+
 @login_required
 def invoice_delete(request):
     if request.method == "POST":
         invoice_id = request.POST["invoice_id"]
         invoice_obj = get_object_or_404(Invoice, user=request.user, id=invoice_id)
-        
+        # Taken now: once deleted, the invoice and the mail it replies to are gone.
+        cancel_notice = invoice_mail.cancellation(invoice_obj)
+
         # Check if this invoice was converted from a quotation
         source_quotation = None
         try:
@@ -682,6 +731,7 @@ def invoice_delete(request):
             except:
                 messages.warning(request, f'Missing Invoice #{invoice_obj.invoice_number} on books, safely removed invoice.')
                 invoice_obj.delete()
+                tell_customer_cancelled(request, cancel_notice)
                 return redirect('invoices')
             booklog_obj.delete()
             new_total = BookLog.objects.filter(parent_book=book).aggregate(Sum('change'))['change__sum']
@@ -692,9 +742,11 @@ def invoice_delete(request):
             book.last_log = new_last_log
             book.save()
         invoice_obj.delete()
-        
+
         if not len(request.POST.getlist('move-to-quotation')):
             messages.success(request, f'Invoice #{invoice_obj.invoice_number} deleted successfully')
+        # After the books are settled, so the balance the mail quotes is the one that stands.
+        tell_customer_cancelled(request, cancel_notice)
     return redirect('invoices')
 
 
