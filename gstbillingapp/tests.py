@@ -7598,3 +7598,224 @@ class ConsolePeopleTests(TestCase):
             r = self.client.get(url)
             self.assertEqual(r.status_code, 302, url)
             self.assertIn("/console/login", r["Location"])
+
+
+class LedgerSheetTests(TestCase):
+    """The ledger as a spreadsheet: edit cells, add rows, one Save that is all-or-nothing."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = User.objects.create_user("sheetowner", password="pw12345!")
+        cls.other = User.objects.create_user("sheetother", password="pw12345!")
+        cls.cust = Customer.objects.create(user=cls.owner, customer_name="Ambal Stores")
+        cls.book = Book.objects.create(user=cls.owner, customer=cls.cust, current_balance=-700)
+        cls.buy = BookLog.objects.create(parent_book=cls.book, change_type=1, change=1000,
+                                         description="Opening", date=timezone.now() - timedelta(days=5))
+        cls.paid = BookLog.objects.create(parent_book=cls.book, change_type=0, change=300,
+                                          description="Cash", date=timezone.now() - timedelta(days=2))
+        cls.inv = Invoice.objects.create(user=cls.owner, invoice_number=41, invoice_date=date.today(),
+                                         invoice_customer=cls.cust, invoice_json="{}")
+        cls.from_invoice = BookLog.objects.create(parent_book=cls.book, change_type=1, change=250,
+                                                  associated_invoice=cls.inv,
+                                                  description="Purchase - Auto Deduct")
+        emp = Employee.objects.create(business=cls.owner, name="Field Rep", email="rep@sheet.local")
+        cls.waiting = BookLog.objects.create(parent_book=cls.book, change_type=0, change=90,
+                                             recorded_by=emp, is_active=False)
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+
+    def save(self, rows, book=None):
+        return self.client.post(reverse("book_logs_sheet_save", args=[(book or self.book).id]),
+                                json.dumps({"rows": rows}), content_type="application/json")
+
+    def test_ledger_page_has_the_spreadsheet_button(self):
+        from .models import UserProfile
+        UserProfile.objects.get_or_create(user=self.owner)
+        r = self.client.get(reverse("book_logs", args=[self.book.id]))
+        self.assertContains(r, reverse("book_logs_sheet", args=[self.book.id]))
+        self.assertContains(r, "Spreadsheet")
+
+    def test_sheet_lists_every_entry_and_locks_invoice_and_waiting_rows(self):
+        r = self.client.get(reverse("book_logs_sheet", args=[self.book.id]))
+        self.assertEqual(r.status_code, 200)
+        rows = {x["id"]: x for x in r.context["rows"]}
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[self.buy.id]["locked"], "")
+        self.assertEqual(rows[self.buy.id]["type"], "Purchased Items")
+        self.assertEqual(rows[self.from_invoice.id]["locked"], "Invoice 41")
+        self.assertEqual(rows[self.waiting.id]["locked"], "Waiting approval")
+        self.assertFalse(rows[self.waiting.id]["active"])     # left out of the type totals
+        self.assertTrue(rows[self.buy.id]["active"])
+        self.assertContains(r, 'id="sheet-sums"')
+        self.assertContains(r, 'id="sheet-q"')                            # search box
+        self.assertContains(r, '<option value="Returned Items">Returned Items</option>', html=True)
+        self.assertContains(r, 'id="sheet-rows"')
+
+    def test_another_business_cannot_open_or_save(self):
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("book_logs_sheet", args=[self.book.id])).status_code, 404)
+        self.assertEqual(self.save([]).status_code, 404)
+
+    def test_edit_and_add_in_one_save(self):
+        day = (timezone.localtime() - timedelta(days=1)).strftime("%Y-%m-%d")
+        r = self.save([
+            {"key": str(self.paid.id), "id": self.paid.id, "date": day, "type": "Paid",
+             "amount": 400, "description": "Cash (corrected)"},
+            {"key": "n1", "id": None, "date": day, "type": "Purchased Items",
+             "amount": 150.4, "description": "Cement"},
+        ])
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["saved"], 2)
+        self.paid.refresh_from_db()
+        self.assertEqual(self.paid.change, 400)
+        self.assertEqual(self.paid.description, "Cash (corrected)")
+        self.assertEqual(timezone.localtime(self.paid.date).strftime("%Y-%m-%d"), day)
+        new = BookLog.objects.get(parent_book=self.book, description="Cement")
+        self.assertEqual(new.change, -150)          # purchases are stored negative, whole rupees
+        self.book.refresh_from_db()
+        # -1000 + 400 - 250 (invoice) - 150 = -1000; the waiting payment doesn't count
+        self.assertEqual(self.book.current_balance, -1000)
+        self.assertEqual(data["balance"], -1000)
+        self.assertEqual(len(data["rows"]), 5)
+
+    def test_a_bad_row_saves_nothing(self):
+        r = self.save([
+            {"key": str(self.paid.id), "id": self.paid.id, "date": "2026-12-01", "type": "Paid",
+             "amount": 999, "description": ""},
+            {"key": "n2", "id": None, "date": "not a date", "type": "Paid", "amount": 0},
+        ])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("n2", r.json()["errors"])
+        self.assertIn("date", r.json()["errors"]["n2"])
+        self.assertIn("amount", r.json()["errors"]["n2"])
+        self.paid.refresh_from_db()
+        self.assertEqual(self.paid.change, 300)
+        self.assertEqual(BookLog.objects.filter(parent_book=self.book).count(), 4)
+
+    def test_locked_rows_cannot_be_changed(self):
+        for entry in (self.from_invoice, self.waiting):
+            r = self.save([{"key": str(entry.id), "id": entry.id, "date": "2026-12-01",
+                            "type": "Paid", "amount": 5, "description": "x"}])
+            self.assertEqual(r.status_code, 400)
+        self.from_invoice.refresh_from_db()
+        self.waiting.refresh_from_db()
+        self.assertEqual(self.from_invoice.change, -250)
+        self.assertFalse(self.waiting.is_active)
+
+    def test_delete_and_edit_in_one_save(self):
+        r = self.save([
+            {"key": str(self.paid.id), "id": self.paid.id, "delete": True},
+            {"key": str(self.buy.id), "id": self.buy.id, "date": timezone.localtime(self.buy.date).strftime("%Y-%m-%d"),
+             "type": "Purchased Items", "amount": 800, "description": "Opening"},
+        ])
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["deleted"], 1)
+        self.assertEqual(r.json()["saved"], 1)
+        self.assertFalse(BookLog.objects.filter(id=self.paid.id).exists())
+        self.book.refresh_from_db()
+        self.assertEqual(self.book.current_balance, -1050)     # -800 - 250 (invoice)
+
+    def test_locked_rows_cannot_be_deleted(self):
+        for entry in (self.from_invoice, self.waiting):
+            r = self.save([{"key": str(entry.id), "id": entry.id, "delete": True}])
+            self.assertEqual(r.status_code, 400)
+            self.assertTrue(BookLog.objects.filter(id=entry.id).exists())
+
+    def test_a_bad_row_keeps_the_delete_from_happening(self):
+        r = self.save([
+            {"key": str(self.paid.id), "id": self.paid.id, "delete": True},
+            {"key": "n5", "id": None, "date": "", "type": "Paid", "amount": 10},
+        ])
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(BookLog.objects.filter(id=self.paid.id).exists())
+
+    def test_page_uses_the_shared_sheet(self):
+        r = self.client.get(reverse("book_logs_sheet", args=[self.book.id]))
+        self.assertTemplateUsed(r, "sheets/ledger_sheet.html")
+        self.assertContains(r, reverse("book_logs_sheet_save", args=[self.book.id]))
+        self.assertContains(r, "Back to ledger")
+
+    def test_an_entry_from_another_book_is_refused(self):
+        cust2 = Customer.objects.create(user=self.other, customer_name="Elsewhere")
+        book2 = Book.objects.create(user=self.other, customer=cust2)
+        theirs = BookLog.objects.create(parent_book=book2, change_type=0, change=10)
+        r = self.save([{"key": "x", "id": theirs.id, "date": "2026-12-01", "type": "Paid",
+                        "amount": 99999, "description": ""}])
+        self.assertEqual(r.status_code, 400)
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.change, 10)
+
+
+class VendorSheetTests(TestCase):
+    """The vendor purchase log as the same spreadsheet: paise kept, category and
+    reference required, purchases stored negative."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import VendorPurchase, PurchaseLog, UserProfile
+        cls.owner = User.objects.create_user("vsheetowner", password="pw12345!")
+        cls.other = User.objects.create_user("vsheetother", password="pw12345!")
+        UserProfile.objects.get_or_create(user=cls.owner)
+        cls.vendor = VendorPurchase.objects.create(user=cls.owner, vendor_name="GM Associate")
+        cls.buy = PurchaseLog.objects.create(user=cls.owner, vendor=cls.vendor, change_type=1, change=-1000.50,
+                                             category="SS", reference="GM001",
+                                             date=timezone.now() - timedelta(days=3))
+        cls.paid = PurchaseLog.objects.create(user=cls.owner, vendor=cls.vendor, change_type=0, change=400,
+                                              category="SS", reference="CASH",
+                                              date=timezone.now() - timedelta(days=1))
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+
+    def save(self, rows):
+        return self.client.post(reverse("purchases_vendor_sheet_save", args=[self.vendor.id]),
+                                json.dumps({"rows": rows}), content_type="application/json")
+
+    def test_vendor_logs_page_has_the_spreadsheet_button(self):
+        r = self.client.get(reverse("purchases_vendor_logs", args=[self.vendor.id]))
+        self.assertContains(r, reverse("purchases_vendor_sheet", args=[self.vendor.id]))
+
+    def test_sheet_shows_the_vendor_entries(self):
+        r = self.client.get(reverse("purchases_vendor_sheet", args=[self.vendor.id]))
+        self.assertEqual(r.status_code, 200)
+        rows = {x["id"]: x for x in r.context["rows"]}
+        self.assertEqual(rows[self.buy.id]["type"], "Purchase")
+        self.assertEqual(rows[self.buy.id]["reference"], "GM001")
+        self.assertEqual(r.context["balance"], 600.5)
+        self.assertContains(r, "Back to vendor logs")
+        self.assertContains(r, '<option value="Others">Others</option>', html=True)
+
+    def test_add_edit_delete_in_one_save(self):
+        from .models import PurchaseLog
+        day = timezone.localtime().strftime("%Y-%m-%d")
+        r = self.save([
+            {"key": "n1", "id": None, "date": day, "type": "Purchase", "amount": 250.75,
+             "category": "rods", "reference": "gm002"},
+            {"key": str(self.paid.id), "id": self.paid.id, "date": day, "type": "Paid", "amount": 500,
+             "category": "SS", "reference": "CASH"},
+            {"key": str(self.buy.id), "id": self.buy.id, "delete": True},
+        ])
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()
+        self.assertEqual((data["saved"], data["deleted"]), (2, 1))
+        new = PurchaseLog.objects.get(vendor=self.vendor, reference="GM002")
+        self.assertEqual(new.change, -250.75)          # stored negative, paise kept
+        self.assertEqual(new.category, "RODS")
+        self.assertEqual(new.user, self.owner)
+        self.assertFalse(PurchaseLog.objects.filter(id=self.buy.id).exists())
+        self.assertEqual(data["balance"], 250.75 - 500)   # now paid more than bought
+
+    def test_category_and_reference_are_required(self):
+        r = self.save([{"key": "n1", "id": None, "date": "2026-12-01", "type": "Paid",
+                        "amount": 10, "category": "", "reference": ""}])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("category", r.json()["errors"]["n1"])
+        self.assertIn("reference", r.json()["errors"]["n1"])
+
+    def test_another_business_cannot_open_or_touch_it(self):
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("purchases_vendor_sheet", args=[self.vendor.id])).status_code, 404)
+        self.assertEqual(self.save([{"key": "x", "id": self.buy.id, "delete": True}]).status_code, 404)

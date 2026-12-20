@@ -79,6 +79,7 @@ document.addEventListener('DOMContentLoaded', function () {
 	GSTable.enhance('#inventory-logs-table', {
 		pageSize: 25, search: true, sort: true,
 		exportCsv: true, print: true,
+		links: [{ href: '{% url "book_logs_sheet" book.id %}', html: '<i class="fas fa-table-cells"></i> Spreadsheet' }],
 		searchPlaceholder: 'Search ledger…',
 		exportName: 'book-logs-{{ book.customer.customer_name|escapejs }}',
 		printTitle: 'Book Details - {{ book.customer.customer_name|escapejs }}',

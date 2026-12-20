@@ -5,6 +5,8 @@ from django.core.paginator import Paginator
 from django.http import JsonResponse, HttpResponse
 from django.db.models.functions import Abs, Cast
 from django.contrib.auth.decorators import login_required
+from django.views.decorators.http import require_POST
+from django.urls import reverse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.db.models import Sum, Case, When, FloatField, F, Q
 
@@ -16,6 +18,7 @@ from ..utils import (
     get_vendor_instance
 )
 import num2words
+from .. import ledger_sheet
 
 # ================= Vendor Purchase Views ==============================
 def _filtered_vendors(request):
@@ -207,6 +210,71 @@ def purchases_logs_add_api(request):
 
         # Return validation errors
         return JsonResponse({"success": False, "errors": form.errors})
+
+# ================= Vendor ledger spreadsheet ==========================
+# The vendor's purchase log as an Excel-like grid (ledger_sheet.py), same as the
+# customer ledger's. Amounts keep their paise here, and category + reference are
+# required, as on the New purchase form.
+VENDOR_SHEET_TYPES = {0: 'Paid', 1: 'Purchase', 2: 'Return', 3: 'Others'}
+VENDOR_SHEET_TEXTS = [
+    {'field': 'category', 'label': 'Category', 'max': 100, 'width': 200, 'required': True, 'upper': True},
+    {'field': 'reference', 'label': 'Reference', 'max': 100, 'flex': 1, 'required': True, 'upper': True},
+]
+
+
+def _vendor_logs(request, vendor):
+    return PurchaseLog.objects.filter(user=request.user, vendor=vendor, change_type__in=[0, 1, 2, 3])
+
+
+def vendor_balance(request, vendor):
+    """What is still owed to the vendor, worked out as the vendor logs page does."""
+    t = _vendor_logs(request, vendor).aggregate(
+        paid=Sum(Case(When(change_type=0, then=F('change')), output_field=FloatField())),
+        purchased=Sum(Case(When(change_type=1, then=F('change')), output_field=FloatField())),
+        returned=Sum(Case(When(change_type=2, then=F('change')), output_field=FloatField())),
+        others=Sum(Case(When(change_type=3, then=F('change')), output_field=FloatField())),
+    )
+    return round(abs(t['purchased'] or 0) - (abs(t['paid'] or 0) + abs(t['returned'] or 0)
+                                             + abs(t['others'] or 0)), 2)
+
+
+def _vendor_sheet_rows(request, vendor):
+    return ledger_sheet.rows(_vendor_logs(request, vendor).order_by('date', 'id'),
+                             VENDOR_SHEET_TYPES, VENDOR_SHEET_TEXTS)
+
+
+@login_required
+def purchases_vendor_sheet(request, vendor_purchase_id):
+    vendor = get_object_or_404(VendorPurchase, user=request.user, id=vendor_purchase_id)
+    logs_url = reverse('purchases_vendor_logs', args=[vendor.id])
+    return render(request, 'sheets/ledger_sheet.html', {
+        'title': vendor.vendor_name,
+        'crumbs': [('Vendors', reverse('vendors_purchase')), ('Vendor logs', logs_url)],
+        'back_url': logs_url,
+        'back_label': 'Back to vendor logs',
+        'balance': vendor_balance(request, vendor),
+        'types': list(VENDOR_SHEET_TYPES.values()),
+        'rows': _vendor_sheet_rows(request, vendor),
+        'config': ledger_sheet.config(
+            reverse('purchases_vendor_sheet_save', args=[vendor.id]),
+            VENDOR_SHEET_TYPES, VENDOR_SHEET_TEXTS, owe_when_positive=True, abs_totals=True),
+    })
+
+
+@login_required
+@require_POST
+def purchases_vendor_sheet_save(request, vendor_purchase_id):
+    vendor = get_object_or_404(VendorPurchase, user=request.user, id=vendor_purchase_id)
+    result = ledger_sheet.save(
+        request, {e.id: e for e in _vendor_logs(request, vendor)},
+        types=VENDOR_SHEET_TYPES, texts=VENDOR_SHEET_TEXTS, rounding=lambda x: round(x, 2),
+        make=lambda: PurchaseLog(user=request.user, vendor=vendor), remove=lambda e: e.delete())
+    if isinstance(result, JsonResponse):
+        return result
+    saved, deleted = result
+    return JsonResponse({'ok': True, 'saved': saved, 'deleted': deleted,
+                         'rows': _vendor_sheet_rows(request, vendor),
+                         'balance': vendor_balance(request, vendor)})
 
 # ================= API ====================================
 @login_required

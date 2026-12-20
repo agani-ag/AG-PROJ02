@@ -168,6 +168,7 @@
 		GSTable.enhance('#purchase-table', {
 			pageSize: 25, search: true, sort: true,
 			exportCsv: true, print: true,
+			links: [{ href: '{% url "purchases_vendor_sheet" vendor.id %}', html: '<i class="fas fa-table-cells"></i> Spreadsheet' }],
 			searchPlaceholder: 'Search purchases…',
 			exportName: 'vendor-purchases-{{ vendor.vendor_name|escapejs }}',
 			printTitle: 'Vendor Purchase Logs - {{ vendor.vendor_name|escapejs }}',

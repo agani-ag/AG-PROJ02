@@ -60,7 +60,8 @@
       searchInput = typeof opts.searchInput === 'string'
         ? document.querySelector(opts.searchInput) : opts.searchInput;
     }
-    var needToolbar = (opts.search !== false && !searchInput) || opts.exportCsv || opts.print;
+    var links = opts.links || [];   // extra toolbar links: [{href, html}]
+    var needToolbar = (opts.search !== false && !searchInput) || opts.exportCsv || opts.print || links.length;
     if (needToolbar) {
       toolbar = el('div', 'gstable-bar');
       if (opts.search !== false && !searchInput) {
@@ -73,6 +74,11 @@
         toolbar.appendChild(box);
       }
       var spacer = el('div', 'gstable-bar-sp'); toolbar.appendChild(spacer);
+      links.forEach(function (l) {
+        var a = el('a', 'gbtn', l.html);
+        a.href = l.href;
+        toolbar.appendChild(a);
+      });
       if (opts.exportCsv) {
         var bCsv = el('button', 'gbtn', '<i class="fas fa-file-csv"></i> Excel/CSV');
         bCsv.type = 'button';

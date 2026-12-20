@@ -1,0 +1,576 @@
+{% extends "base.html" %}
+{% load money %}
+
+{% block title %}Spreadsheet - {{ title }}{% endblock %}
+
+{% block includecss %}
+<style>
+    /* Excel-like look: grey row numbers, plain header, a line around every cell. */
+    .sheet.ag-theme-alpine {
+        --ag-font-family: "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+        --ag-font-size: 14px;
+        --ag-row-height: 34px;
+        --ag-header-height: 36px;
+        --ag-header-background-color: #f3f4f6;
+        --ag-header-foreground-color: #1f2937;
+        --ag-border-color: #d4d8de;
+        --ag-row-border-color: #d4d8de;
+        --ag-odd-row-background-color: #fff;
+        --ag-row-hover-color: #f7f9fc;
+        --ag-range-selection-border-color: #217346;
+        --ag-input-focus-border-color: #217346;
+        --ag-cell-horizontal-padding: 10px;
+        --ag-borders: solid 1px;
+        /* no overflow:hidden on the grid or its card: it would clip the Type dropdown */
+    }
+    .sheet .ag-header-cell, .sheet .ag-cell { border-right: 1px solid #d4d8de !important; }
+    .sheet .ag-header-cell-label { justify-content: center; font-weight: 500; }
+    .sheet .ag-cell-focus:not(.ag-cell-inline-editing) { border: 2px solid #217346 !important; }
+    .sheet .rownum { background: #f3f4f6; color: #6b7280; text-align: center; font-size: 12.5px; }
+    .sheet .c { text-align: center; }
+    .sheet .r { text-align: right; font-variant-numeric: tabular-nums; }
+    .sheet .neg { color: #dc2626; }
+    .sheet .pos { color: #15803d; }
+    .sheet .dirty { background: #fff8d6 !important; }
+    .sheet .row-locked .ag-cell:not(.rownum) { color: #8a94a3; background: #fafafa; }
+    .sheet .row-error .ag-cell:not(.rownum) { background: #fdecec !important; }
+    .sheet .row-deleted .ag-cell:not(.rownum):not(.acts) { background: #fdecec !important; color: #b42318; text-decoration: line-through; }
+    .sheet .row-deleted .note { text-decoration: none !important; font-weight: 600; }
+    .sheet .acts { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 0 4px !important; }
+    .sheet .rowbtn { border: 0; background: transparent; width: 28px; height: 26px; border-radius: 6px;
+                     color: #6b7280; cursor: pointer; font-size: 13px; line-height: 1; }
+    .sheet .rowbtn:hover { background: #eef2f7; color: #1f2937; }
+    .sheet .rowbtn.del:hover { background: #fdecec; color: #dc2626; }
+    .sheet .rowbtn.undo { color: #b45309; }
+    .sheet .rowbtn.undo:hover { background: #fff3d6; }
+    /* Per-cell undo: a small button at the cell's edge, shown only on a changed cell. */
+    .sheet .cellundo { position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+                       border: 0; width: 22px; height: 22px; border-radius: 5px; padding: 0;
+                       background: #fde68a; color: #92400e; font-size: 11px; line-height: 1; cursor: pointer;
+                       text-decoration: none; }
+    .sheet .cellundo.left { right: auto; left: 4px; }
+    .sheet .cellundo:hover { background: #f59e0b; color: #fff; }
+    .sheet .note { font-size: 12.5px; color: #6b7280; }
+    .sheet .row-error .note { color: #b42318; font-weight: 600; }
+    .sheet-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+    .sheet-bar .sp { flex: 1 1 auto; }
+    /* Per-type totals and counts beside the title. */
+    .sheet-sums { flex: 1 1 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 0 16px; }
+    .sheet-sum { min-width: 150px; padding: 8px 14px; border-radius: 12px; background: #fff;
+                 border: 1px solid #e7ebf2; border-left: 4px solid var(--c); }
+    .sheet-sum .k { font-size: 12px; font-weight: 600; color: #6b7280; display: flex; justify-content: space-between; gap: 10px; }
+    .sheet-sum .k b { color: var(--c); font-weight: 700; }
+    .sheet-sum .v { font-size: 17px; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+    .sheet-sum.bal { background: color-mix(in srgb, var(--c) 7%, #fff); border-color: color-mix(in srgb, var(--c) 30%, #fff); }
+    .sheet-sum.bal .k { color: #1f2937; }
+    .sheet-sum.bal .v { font-size: 20px; font-weight: 800; }
+    @media (max-width: 900px) { .sheet-sums { order: 3; flex-basis: 100%; justify-content: flex-start; margin: 10px 0 0; } }
+    .sheet-search { position: relative; display: flex; align-items: center; margin: 0; width: 240px; max-width: 100%; }
+    .sheet-search i { position: absolute; left: 12px; color: #97a1b0; font-size: 13px; pointer-events: none; }
+    .sheet-search input, .sheet-type { width: 100%; padding: 8px 12px; border: 1px solid #e7ebf2; border-radius: 10px;
+                                       background: #fff; font: inherit; font-size: 13.5px; color: #0f172a; outline: none; }
+    .sheet-search input { padding-left: 34px; }
+    .sheet-type { width: auto; cursor: pointer; }
+    .sheet-search input:focus, .sheet-type:focus { border-color: #b9cdf5; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+    .sheet-type.on { border-color: #2563eb; color: #1d4ed8; font-weight: 600; }
+    .sheet-count { font-size: 12.5px; color: #6b7280; white-space: nowrap; }
+    .sheet-help-wrap { position: relative; }
+    .sheet-help { position: absolute; top: calc(100% + 8px); left: 0; z-index: 60; width: 360px; max-width: calc(100vw - 40px);
+                  background: #fff; border: 1px solid #e7ebf2; border-radius: 12px; padding: 12px 14px;
+                  box-shadow: 0 12px 32px -12px rgba(15,23,42,.35); font-size: 13px; color: #374151; }
+    .sheet-help ul { margin: 6px 0 0; padding-left: 18px; }
+    .sheet-help li { margin: 4px 0; }
+    #sheet-save:disabled { opacity: .5; cursor: default; box-shadow: none; }
+    #sheet-msg { font-size: 13.5px; font-weight: 600; }
+    #sheet-msg.ok { color: #15803d; }
+    #sheet-msg.bad { color: #b42318; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="gs">
+    <div class="page-head">
+        <div>
+            <div class="eyebrow">{% for label, url in crumbs %}<a href="{{ url }}">{{ label }}</a> › {% endfor %}Spreadsheet</div>
+            <h1 class="disp">{{ title }}</h1>
+        </div>
+        <div class="sheet-sums">
+            <div class="sheet-sum bal" id="sheet-bal">
+                <div class="k"><span>Balance</span></div>
+                <div class="v">₹ <span id="sheet-balance">{{ balance|inrs }}</span></div>
+            </div>
+            <div id="sheet-sums" style="display:contents"></div>
+        </div>
+        <div class="actions">
+            <a href="{{ back_url }}" class="gbtn"><i class="fas fa-arrow-left"></i> {{ back_label|default:"Back to ledger" }}</a>
+        </div>
+    </div>
+
+    <div class="sheet-bar">
+        <button type="button" class="gbtn" id="sheet-add"><i class="fas fa-plus"></i> Add row</button>
+        <span class="sheet-help-wrap">
+            <button type="button" class="gbtn gbtn-icon" id="sheet-help-btn" title="How to use" aria-expanded="false"><i class="fas fa-circle-info"></i></button>
+            <div class="sheet-help" id="sheet-help" hidden>
+                <b>How to use</b>
+                <ul>
+                    <li>Double-click a cell or just start typing to change it. Enter moves down.</li>
+                    <li>The empty last row is for a new entry; <b>Add row</b> takes you there.</li>
+                    <li>Click the <b>Date</b> or <b>Amount</b> heading to sort; click again to reverse, a third time for the normal order.</li>
+                    <li>The search box and the type list show only matching rows. Rows you've changed stay in view.</li>
+                    <li>Changed cells turn yellow until you <b>Save</b>.</li>
+                    <li><i class="fas fa-rotate-left"></i> in a cell puts that cell back.</li>
+                    <li><i class="fas fa-trash-can"></i> marks a row for deleting on Save; <i class="fas fa-rotate-left"></i> brings it back.</li>
+                    {% if config.locked_hint %}<li>{{ config.locked_hint }}</li>{% endif %}
+                </ul>
+            </div>
+        </span>
+        <span id="sheet-msg"></span>
+        <span class="sp"></span>
+        <span id="sheet-count" class="sheet-count"></span>
+        <label class="sheet-search"><i class="fas fa-search"></i>
+            <input type="search" id="sheet-q" placeholder="Search rows…" autocomplete="off">
+        </label>
+        <select id="sheet-type" class="sheet-type" title="Show one type">
+            <option value="">All types</option>
+            {% for t in types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+        </select>
+        <button type="button" class="gbtn" id="sheet-save" disabled><i class="fas fa-floppy-disk"></i> Save</button>
+    </div>
+
+    <div style="background:#fff;border:1px solid #e7ebf2;border-radius:12px;padding:8px;overflow:visible">
+        <div id="sheet-grid" class="sheet ag-theme-alpine" style="height:calc(100vh - 330px);width:100%"></div>
+    </div>
+</div>
+{{ rows|json_script:"sheet-rows" }}
+{{ config|json_script:"sheet-config" }}
+{% endblock %}
+
+{% block includejs %}
+<script>
+(function () {
+    var CFG = JSON.parse(document.getElementById('sheet-config').textContent);
+    var TYPES = CFG.types, SAVE_URL = CFG.save_url, TEXTS = CFG.texts;
+    var TEXT_FIELDS = TEXTS.map(function (t) { return t.field; });
+    var FIELDS = ['date', 'type', 'amount'].concat(TEXT_FIELDS);
+    var seq = 0, api;
+
+    function today() {
+        var d = new Date(), m = d.getMonth() + 1, day = d.getDate();
+        return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+    }
+    // Each saved row remembers its values as loaded, so a cell is "changed" only while
+    // it differs from them; typing the old value back clears the highlight.
+    function prep(r) {
+        r._key = String(r.id); r._error = '';
+        r._orig = {};
+        FIELDS.forEach(function (f) { r._orig[f] = r[f]; });
+        return r;
+    }
+    function blank() {
+        seq += 1;
+        var r = { id: null, _key: 'n' + seq, date: today(), type: TYPES[0], amount: null,
+                  locked: '', active: true, _orig: null, _error: '' };
+        TEXT_FIELDS.forEach(function (f) { r[f] = ''; });
+        return r;
+    }
+    // Totals and counts per type, from what is on the sheet now (unsaved edits
+    // included). Only entries that count in the balance: no inactive or waiting ones.
+    var SUM_COLORS = CFG.colors;
+    function renderSums() {
+        var sums = {};
+        TYPES.forEach(function (t) { sums[t] = { n: 0, total: 0 }; });
+        api.forEachNode(function (node) {
+            var r = node.data;
+            if (!r.active || r._del || isBlank(r) || !sums[r.type]) return;
+            var a = Number(r.amount);
+            if (isNaN(a)) return;
+            sums[r.type].n += 1;
+            sums[r.type].total += a;
+        });
+        document.getElementById('sheet-sums').innerHTML = TYPES.map(function (t) {
+            return '<div class="sheet-sum" style="--c:' + SUM_COLORS[t] + '">' +
+                '<div class="k"><span>' + t + '</span><b>' + sums[t].n + '</b></div>' +
+                '<div class="v">₹ ' + (money(CFG.abs_totals ? Math.abs(sums[t].total) : sums[t].total) || '0') + '</div></div>';
+        }).join('');
+    }
+    function isBlank(r) {
+        return !r.id && (r.amount === null || r.amount === '') &&
+            TEXT_FIELDS.every(function (f) { return !String(r[f] || '').trim(); });
+    }
+    // Balance colour: red when money is owed (the customer owes you / you owe the vendor).
+    function setBalance(v) {
+        document.getElementById('sheet-balance').textContent = money(v) || '0';
+        var owed = CFG.owe_when_positive ? v > 0 : v <= 0;
+        document.getElementById('sheet-bal').style.setProperty('--c', owed ? '#dc2626' : '#15803d');
+    }
+    function same(a, b) {
+        if (a === null || a === undefined) a = '';
+        if (b === null || b === undefined) b = '';
+        if (a !== '' && b !== '' && !isNaN(a) && !isNaN(b)) return Number(a) === Number(b);
+        return String(a).trim() === String(b).trim();
+    }
+    function changed(r, field) {
+        if (!r.id) return !isBlank(r);          // a new row being filled in: all its cells
+        return !same(r[field], r._orig[field]);
+    }
+    function rowChanged(r) {
+        return !!r._del || FIELDS.some(function (f) { return changed(r, f); });
+    }
+    // Redraw one row so its colours, note and buttons follow its data.
+    function touch(node) { api.redrawRows({ rowNodes: [node] }); }
+    function keepBlankAtEnd() { if (!hasBlank()) addRow(false); }
+    function afterChange() { say(''); refreshSave(); renderSums(); showCount(); }
+
+    // Delete marks the row; it goes when you Save. A new row just disappears.
+    function deleteRow(node) {
+        api.stopEditing(true);
+        var r = node.data;
+        if (!r.id) {
+            api.applyTransaction({ remove: [r] });
+            keepBlankAtEnd();
+            api.refreshCells({ columns: ['num'], force: true });
+        } else {
+            r._del = true; r._error = '';
+            touch(node);
+        }
+        afterChange();
+    }
+    // Takes back a delete.
+    function keepRow(node) {
+        api.stopEditing(true);
+        node.data._del = false;
+        touch(node);
+        afterChange();
+    }
+    // Undo on one cell: just that cell goes back to its saved value.
+    function undoCell(node, field) {
+        api.stopEditing(true);
+        var r = node.data;
+        r[field] = r._orig[field];
+        if (field === 'type') r.amount = signed(r.type, r.amount);   // keep the sign right for the type
+        r._error = '';
+        touch(node);
+        afterChange();
+    }
+    // An editable cell: its value, plus a small undo button while it differs from the saved value.
+    function valueCell(field) {
+        return function (p) {
+            var box = document.createElement('span');
+            box.textContent = p.valueFormatted != null ? p.valueFormatted : (p.value == null ? '' : p.value);
+            var r = p.data;
+            if (r.id && !r._del && !r.locked && changed(r, field)) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'cellundo' + (field === 'amount' ? ' left' : '');
+                b.title = 'Undo this change';
+                b.innerHTML = '<i class="fas fa-rotate-left"></i>';
+                b.addEventListener('click', function (ev) { ev.stopPropagation(); undoCell(p.node, field); });
+                b.addEventListener('dblclick', function (ev) { ev.stopPropagation(); });
+                box.appendChild(b);
+            }
+            return box;
+        };
+    }
+    function actionsCell(p) {
+        var r = p.data, box = document.createElement('span');
+        function btn(cls, icon, title, fn) {
+            var b = document.createElement('button');
+            b.type = 'button'; b.className = 'rowbtn ' + cls; b.title = title;
+            b.innerHTML = '<i class="fas ' + icon + '"></i>';
+            b.addEventListener('click', function (ev) { ev.stopPropagation(); fn(p.node); });
+            box.appendChild(b);
+        }
+        if (r._del) btn('undo', 'fa-rotate-left', 'Keep this row', keepRow);
+        if (!r.locked && !r._del && !isBlank(r)) btn('del', 'fa-trash-can', 'Delete row', deleteRow);
+        return box;
+    }
+    // The ledger keeps payments/returns positive and purchases negative; 'other' keeps its sign.
+    function signed(type, amount) {
+        if (amount === null || amount === '' || isNaN(amount)) return amount;
+        var n = Number(amount);
+        if (type === CFG.purchase) return -Math.abs(n);
+        if (type === CFG.other) return n;
+        return Math.abs(n);
+    }
+    function money(v) {
+        if (v === null || v === '' || v === undefined || isNaN(v)) return '';
+        return Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    }
+    function dmy(v) {
+        if (!v) return '';
+        var p = String(v).split('-');
+        return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : v;
+    }
+    function pending() {
+        var n = 0;
+        api.forEachNode(function (node) { if (rowChanged(node.data)) n += 1; });
+        return n;
+    }
+    function say(text, kind) {
+        var m = document.getElementById('sheet-msg');
+        m.textContent = text || ''; m.className = kind || '';
+    }
+    function refreshSave() {
+        var n = pending(), b = document.getElementById('sheet-save');
+        b.disabled = n === 0;
+        b.classList.toggle('gbtn-primary', n > 0);   // blue only when there is something to save
+        b.innerHTML = '<i class="fas fa-floppy-disk"></i> Save' + (n ? ' (' + n + ')' : '');
+    }
+    function addRow(focus) {
+        var r = blank();
+        api.applyTransaction({ add: [r] });
+        if (focus) {
+            var last = api.getDisplayedRowCount() - 1;
+            api.ensureIndexVisible(last);
+            api.setFocusedCell(last, 'amount');
+            api.startEditingCell({ rowIndex: last, colKey: 'amount' });
+        }
+    }
+    // Is the empty new-entry row there? Checks every row, also ones a filter hides.
+    function hasBlank() {
+        var found = false;
+        api.forEachNode(function (n) { if (isBlank(n.data)) found = true; });
+        return found;
+    }
+    function editable(p) { return !p.data.locked && !p.data._del; }
+    // Search + Type filter. Rows with unsaved changes stay visible, so an edit never
+    // vanishes from under you; the empty new-entry row is hidden while filtering
+    // (Add row clears the filter and goes to it).
+    var query = '', onlyType = '';
+    function filtering() { return !!(query || onlyType); }
+    function passes(node) {
+        var r = node.data;
+        if (isBlank(r)) return false;
+        if (rowChanged(r)) return true;
+        if (onlyType && r.type !== onlyType) return false;
+        if (!query) return true;
+        var hay = [r.date, dmy(r.date), r.type, r.amount, money(r.amount), r.locked]
+            .concat(TEXT_FIELDS.map(function (f) { return r[f]; })).join(' ').toLowerCase();
+        return query.split(/\s+/).every(function (w) { return hay.indexOf(w) !== -1; });
+    }
+    function showCount() {
+        var c = document.getElementById('sheet-count');
+        if (!filtering()) { c.textContent = ''; return; }
+        var shown = 0, all = 0;
+        api.forEachNode(function (n) { if (!isBlank(n.data)) all += 1; });
+        api.forEachNodeAfterFilter(function (n) { if (!isBlank(n.data)) shown += 1; });
+        c.textContent = shown + ' of ' + all + ' rows';
+    }
+    function refilter() {
+        api.onFilterChanged();
+        api.refreshCells({ columns: ['num'], force: true });
+        document.getElementById('sheet-type').classList.toggle('on', !!onlyType);
+        showCount();
+    }
+
+    // Sorting keeps the empty new-entry row at the bottom whichever way it sorts.
+    function sorter(a, b, nodeA, nodeB, desc) {
+        var ba = isBlank(nodeA.data), bb = isBlank(nodeB.data);
+        if (ba || bb) {
+            if (ba && bb) return 0;
+            return (ba ? 1 : -1) * (desc ? -1 : 1);
+        }
+        var ea = a === null || a === undefined || a === '', eb = b === null || b === undefined || b === '';
+        if (ea || eb) return ea === eb ? 0 : (ea ? -1 : 1);
+        return a < b ? -1 : (a > b ? 1 : 0);
+    }
+    function dirtyRule(field) { return { dirty: function (p) { return changed(p.data, field); } }; }
+
+    var columnDefs = [
+        { headerName: '', colId: 'num', width: 56, pinned: 'left', editable: false, suppressNavigable: true,
+          cellClass: 'rownum', valueGetter: function (p) { return p.node.rowIndex + 1; } },
+        { headerName: 'Date', field: 'date', width: 140, editable: editable, cellClass: 'c',
+          sortable: true, comparator: sorter,
+          cellEditor: 'agDateStringCellEditor', valueFormatter: function (p) { return dmy(p.value); },
+          cellRenderer: valueCell('date'), cellClassRules: dirtyRule('date') },
+        { headerName: 'Type', field: 'type', width: 170, editable: editable, cellClass: 'c',
+          cellEditor: 'agSelectCellEditor', cellEditorParams: { values: TYPES },
+          cellRenderer: valueCell('type'), cellClassRules: dirtyRule('type') },
+        { headerName: 'Amount', field: 'amount', width: 150, editable: editable, cellClass: 'r',
+          sortable: true, comparator: sorter,
+          cellEditor: 'agNumberCellEditor', valueFormatter: function (p) { return money(p.value); },
+          cellRenderer: valueCell('amount'),
+          cellClassRules: Object.assign(dirtyRule('amount'), {
+              neg: function (p) { return p.value < 0; }, pos: function (p) { return p.value > 0; } }) },
+    ].concat(TEXTS.map(function (t) {
+        var col = { headerName: t.label, field: t.field, editable: editable,
+                    cellEditor: 'agTextCellEditor', cellEditorParams: { maxLength: t.max },
+                    cellRenderer: valueCell(t.field), cellClassRules: dirtyRule(t.field) };
+        if (t.flex) { col.flex = t.flex; col.minWidth = 200; } else { col.width = t.width || 180; }
+        return col;
+    })).concat([
+        { headerName: 'Note', colId: 'note', width: 190, editable: false, cellClass: 'note',
+          valueGetter: function (p) {
+              if (p.data._error) return p.data._error;
+              if (p.data._del) return 'Will be deleted on Save';
+              if (p.data.locked) return '🔒 ' + p.data.locked;
+              if (!p.data.id) return isBlank(p.data) ? '' : 'New';
+              return '';
+          },
+          tooltipValueGetter: function (p) { return p.data._error || ''; } },
+        { headerName: '', colId: 'acts', width: 60, pinned: 'right', editable: false,
+          suppressNavigable: true, resizable: false, cellClass: 'acts', cellRenderer: actionsCell }
+    ]);
+
+    var rows = JSON.parse(document.getElementById('sheet-rows').textContent).map(prep);
+    rows.push(blank());
+
+    api = agGrid.createGrid(document.getElementById('sheet-grid'), {
+        columnDefs: columnDefs,
+        rowData: rows,
+        defaultColDef: { sortable: false, resizable: true, suppressMovable: true },
+        getRowId: function (p) { return p.data._key; },
+        rowClassRules: {
+            'row-locked': function (p) { return !!p.data.locked; },
+            'row-error': function (p) { return !!p.data._error; },
+            'row-deleted': function (p) { return !!p.data._del; }
+        },
+        isExternalFilterPresent: filtering,
+        doesExternalFilterPass: passes,
+        suppressMultiSort: true,          // one column sorted at a time
+        onSortChanged: function (e) { e.api.refreshCells({ columns: ['num'], force: true }); },
+        enterNavigatesVertically: true,
+        enterNavigatesVerticallyAfterEdit: true,
+        stopEditingWhenCellsLoseFocus: true,
+        undoRedoCellEditing: true,
+        tooltipShowDelay: 200,
+        onCellValueChanged: function (e) {
+            var r = e.data, field = e.colDef.field;
+            TEXTS.forEach(function (t) {     // stored in capitals, so show them that way
+                if (t.upper && t.field === field && r[field]) r[field] = String(r[field]).toUpperCase();
+            });
+            if (field === 'amount' || field === 'type') {
+                var s = signed(r.type, r.amount);
+                if (s !== r.amount) r.amount = s;
+            }
+            r._error = '';
+            touch(e.node);
+            keepBlankAtEnd();
+            afterChange();
+        },
+        onGridReady: function (e) {
+            var n = e.api.getDisplayedRowCount();
+            if (n) e.api.ensureIndexVisible(n - 1, 'bottom');
+        }
+    });
+
+    renderSums();
+    setBalance({{ balance|default:0|stringformat:"s" }});
+
+    // Fit the grid to the window so the page itself never scrolls; the grid scrolls inside.
+    function fitGrid() {
+        var g = document.getElementById('sheet-grid');
+        var h = window.innerHeight - g.getBoundingClientRect().top - window.scrollY - 28;
+        g.style.height = Math.max(300, h) + 'px';
+        var over = document.documentElement.scrollHeight - window.innerHeight;
+        if (over > 0) g.style.height = Math.max(300, h - over) + 'px';
+    }
+    fitGrid();
+    window.addEventListener('resize', fitGrid);
+    window.addEventListener('load', fitGrid);
+
+    var qBox = document.getElementById('sheet-q'), qTimer = null;
+    qBox.addEventListener('input', function () {
+        clearTimeout(qTimer);
+        qTimer = setTimeout(function () { query = qBox.value.trim().toLowerCase(); refilter(); }, 150);
+    });
+    qBox.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') { qBox.value = ''; query = ''; refilter(); }
+    });
+    document.getElementById('sheet-type').addEventListener('change', function () {
+        onlyType = this.value; refilter();
+    });
+
+    // The ⓘ button opens the how-to; a click anywhere else or Esc closes it.
+    var helpBtn = document.getElementById('sheet-help-btn'), help = document.getElementById('sheet-help');
+    function showHelp(open) { help.hidden = !open; helpBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); }
+    helpBtn.addEventListener('click', function (ev) { ev.stopPropagation(); showHelp(help.hidden); });
+    document.addEventListener('click', function (ev) { if (!help.hidden && !help.contains(ev.target)) showHelp(false); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') showHelp(false); });
+
+    // Add row: clear any search/type filter (they hide the empty row), then go to it.
+    document.getElementById('sheet-add').addEventListener('click', function () {
+        if (filtering()) {
+            qBox.value = ''; query = '';
+            document.getElementById('sheet-type').value = ''; onlyType = '';
+            refilter();
+        }
+        if (hasBlank()) {
+            var last = api.getDisplayedRowCount() - 1;
+            api.ensureIndexVisible(last);
+            api.setFocusedCell(last, 'amount');
+            api.startEditingCell({ rowIndex: last, colKey: 'amount' });
+        } else {
+            addRow(true);
+        }
+    });
+
+    document.getElementById('sheet-save').addEventListener('click', function () {
+        api.stopEditing();
+        var send = [];
+        api.forEachNode(function (node) {
+            var r = node.data;
+            if (!rowChanged(r)) return;
+            if (r._del) { send.push({ key: r._key, id: r.id, delete: true }); return; }
+            var row = { key: r._key, id: r.id, date: r.date, type: r.type, amount: r.amount };
+            TEXT_FIELDS.forEach(function (f) { row[f] = r[f]; });
+            send.push(row);
+        });
+        if (!send.length) { refreshSave(); return; }
+        var btn = this;
+        btn.disabled = true;
+        say('Saving…');
+        fetch(SAVE_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json',
+                       'X-CSRFToken': document.querySelector('[name=csrf-token]').content },
+            body: JSON.stringify({ rows: send })
+        }).then(function (res) {
+            return res.json().catch(function () { return { ok: false, error: 'Could not save. Try again.' }; });
+        }).then(function (data) {
+            if (data.ok) {
+                var fresh = data.rows.map(prep);
+                fresh.push(blank());
+                api.setGridOption('rowData', fresh);
+                setBalance(data.balance);
+                var parts = [];
+                if (data.saved) parts.push('saved ' + data.saved + (data.saved === 1 ? ' row' : ' rows'));
+                if (data.deleted) parts.push('deleted ' + data.deleted + (data.deleted === 1 ? ' row' : ' rows'));
+                var done = parts.join(', ');
+                say(done.charAt(0).toUpperCase() + done.slice(1) + '.', 'ok');
+                renderSums();
+                refilter();
+                var n = api.getDisplayedRowCount();
+                if (n) api.ensureIndexVisible(n - 1, 'bottom');
+            } else {
+                var errs = data.errors || {}, bad = [];
+                api.forEachNode(function (node) {
+                    if (errs[node.data._key]) { node.data._error = errs[node.data._key]; bad.push(node.data); }
+                });
+                if (bad.length) api.redrawRows();
+                say(data.error || 'Could not save. Try again.', 'bad');
+            }
+            refreshSave();
+        }).catch(function () {
+            say('Could not reach the server. Nothing was saved.', 'bad');
+            refreshSave();
+        });
+    });
+
+    // Refresh, closing the tab, the Back button, any navbar link: if something isn't
+    // saved, the browser asks before leaving. A cell still being typed in counts too.
+    window.addEventListener('beforeunload', function (e) {
+        api.stopEditing();
+        if (!pending()) return;
+        var msg = 'You have changes that are not saved.';
+        e.preventDefault();
+        e.returnValue = msg;
+        return msg;
+    });
+})();
+</script>
+{% endblock %}
+
+{% block head_libs %}{% include "partials/libs/aggrid_head.html" %}{% endblock %}
+
+{% block body_libs %}{% include "partials/libs/aggrid_body.html" %}{% endblock %}

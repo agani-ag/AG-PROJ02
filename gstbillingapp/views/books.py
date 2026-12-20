@@ -6,6 +6,8 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import render, redirect, get_object_or_404
 from django.db.models import Sum, Case, When, FloatField, F, Q
+from django.utils import timezone
+from django.urls import reverse
 
 # Models
 from ..models import (
@@ -23,6 +25,7 @@ from ..utils import (
 )
 from ..templatetags.money import format_inr_smart
 from ..syncup_messages import delete_booklog
+from .. import ledger_sheet
 
 # Python imports
 import json
@@ -162,6 +165,79 @@ def book_logs_del(request, booklog_id):
     book.save()
     recalculate_book_current_balance(book)
     return redirect('book_logs', book.id)
+
+# ================= Ledger spreadsheet ===========================
+# The ledger as an Excel-like grid (ledger_sheet.py). Entries made by an invoice, staff
+# payments waiting for approval and inactive entries are shown but locked, so the sheet
+# can't pull the ledger out of step with invoices or approvals.
+SHEET_TYPES = {0: 'Paid', 1: 'Purchased Items', 2: 'Returned Items', 3: 'Other'}
+SHEET_TEXTS = [{'field': 'description', 'label': 'Description', 'max': 600, 'flex': 1}]
+
+
+def _sheet_lock(entry):
+    if entry.associated_invoice_id:
+        return "Invoice"
+    if entry.change_type not in SHEET_TYPES:
+        return entry.get_change_type_display()
+    if not entry.is_active:
+        return "Waiting approval" if entry.recorded_by_id else "Inactive"
+    return ""
+
+
+def _sheet_row_lock(entry):
+    lock = _sheet_lock(entry)
+    if lock == "Invoice" and entry.associated_invoice:
+        lock = "Invoice %s" % entry.associated_invoice.invoice_number
+    return lock
+
+
+def _sheet_rows(book):
+    entries = (BookLog.objects.filter(parent_book=book)
+               .select_related('associated_invoice').order_by('date', 'id'))
+    return ledger_sheet.rows(entries, SHEET_TYPES, SHEET_TEXTS,
+                             lock=_sheet_row_lock, active=lambda e: e.is_active)
+
+
+@login_required
+def book_logs_sheet(request, book_id):
+    book = get_object_or_404(Book, id=book_id, user=request.user)
+    return render(request, 'sheets/ledger_sheet.html', {
+        'title': book.customer.customer_name,
+        'crumbs': [('Books', reverse('books')), ('Ledger', reverse('book_logs', args=[book.id]))],
+        'back_url': reverse('book_logs', args=[book.id]),
+        'balance': book.current_balance,
+        'types': list(SHEET_TYPES.values()),
+        'rows': _sheet_rows(book),
+        'config': ledger_sheet.config(
+            reverse('book_logs_sheet_save', args=[book.id]), SHEET_TYPES, SHEET_TEXTS,
+            owe_when_positive=False,
+            locked_hint="Grey rows come from invoices or are payments waiting for approval; "
+                        "they can't be changed here."),
+    })
+
+
+@login_required
+@require_POST
+def book_logs_sheet_save(request, book_id):
+    book = get_object_or_404(Book, id=book_id, user=request.user)
+
+    def finish():
+        recalculate_book_current_balance(book)
+        book.last_log = (BookLog.objects.filter(parent_book=book, is_active=True)
+                         .order_by('-date', '-id').first())
+        book.save(update_fields=['last_log'])
+
+    result = ledger_sheet.save(
+        request, {e.id: e for e in BookLog.objects.filter(parent_book=book)},
+        types=SHEET_TYPES, texts=SHEET_TEXTS, rounding=round_to_rupee,
+        make=lambda: BookLog(parent_book=book), remove=delete_booklog,
+        lock=_sheet_lock, finish=finish)
+    if isinstance(result, JsonResponse):
+        return result
+    saved, deleted = result
+    book.refresh_from_db()
+    return JsonResponse({'ok': True, 'saved': saved, 'deleted': deleted,
+                         'rows': _sheet_rows(book), 'balance': book.current_balance})
 
 # ================= Full Books Views ===========================
 def _filtered_book_logs_full(request):

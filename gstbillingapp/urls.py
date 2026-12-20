@@ -118,6 +118,8 @@ urlpatterns = [
     path('books/export', books.books_export, name='books_export'),
     path('books/<int:book_id>', books.book_logs, name='book_logs'),
     path('books/<int:book_id>/addupdate', books.book_logs_add, name='book_logs_add'),
+    path('books/<int:book_id>/sheet', books.book_logs_sheet, name='book_logs_sheet'),
+    path('books/<int:book_id>/sheet/save', books.book_logs_sheet_save, name='book_logs_sheet_save'),
     path('book/del/<int:booklog_id>', books.book_logs_del, name='book_logs_del'),
     # Full Book Logs View
     path('books/full', books.book_logs_full, name='book_logs_full'),
@@ -177,6 +179,8 @@ urlpatterns = [
     path('purchases/vendor/edit/<int:vendor_purchase_id>', vendor_purchase.vendor_purchase_edit, name='vendor_purchase_edit'),
     path('purchases/vendor/delete', vendor_purchase.vendor_purchase_delete, name='vendor_purchase_delete'),
     path('purchases/vendor/logs/<int:vendor_purchase_id>', vendor_purchase.purchases_vendor_logs, name='purchases_vendor_logs'),
+    path('purchases/vendor/logs/<int:vendor_purchase_id>/sheet', vendor_purchase.purchases_vendor_sheet, name='purchases_vendor_sheet'),
+    path('purchases/vendor/logs/<int:vendor_purchase_id>/sheet/save', vendor_purchase.purchases_vendor_sheet_save, name='purchases_vendor_sheet_save'),
     # API Endpoints
     path('purchases/vendor/filter/', vendor_purchase.vendorPurchaseFilter, name='vendor_purchase_filter'),
     path('purchases/vendor/logs/add/', vendor_purchase.purchases_logs_add_api, name='purchases_logs_add_api'),
