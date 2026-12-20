@@ -162,6 +162,13 @@ body{background:#eef2f7}
    Unscoped so it works whether or not the page wraps the table in .gs. ---- */
 .gstable-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
 .gstable-bar-sp{flex:1 1 auto}
+/* From/To date range (GSTable opts.dateRange) */
+.gstable-bar .range{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.gstable-bar .range-k{font-size:12.5px;font-weight:600;color:#6b7280}
+.gstable-bar .range input{padding:8px 10px;border:1px solid #e7ebf2;border-radius:10px;background:#fff;font:inherit;font-size:13.5px;color:#0f172a;outline:none}
+.gstable-bar .range input:focus{border-color:#b9cdf5;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.gstable-bar .range-x{border:0;background:#fdecec;color:#b42318;width:30px;height:30px;border-radius:8px;cursor:pointer}
+.gstable-bar .range-x:hover{background:#fbd5d5}
 .gstable-bar .search{position:relative;display:flex;align-items:center;min-width:240px;max-width:340px;flex:1 1 240px}
 .gstable-bar .search i{position:absolute;left:12px;color:#97a1b0;font-size:13px;pointer-events:none}
 .gstable-bar .search input{width:100%;padding:9px 12px 9px 34px;border:1px solid #e7ebf2;border-radius:10px;background:#fff;font:inherit;font-size:13.5px;color:#0f172a;outline:none}

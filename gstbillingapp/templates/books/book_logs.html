@@ -47,7 +47,7 @@
 	</thead>
 	<tbody>
 		{% for item in book_logs %}
-		<tr class="{% if item.is_active and item.change_type == 0 %}rt-green{% elif item.is_active and item.change_type == 1 %}rt-red{% elif item.is_active and item.change_type == 2 %}rt-amber{% elif item.is_active and item.change_type == 3 %}rt-blue{% elif item.is_active and item.change_type == 4 %}rt-cyan{% else %}rt-grey{% endif %}">
+		<tr data-type="{{ item.change_type }}" data-active="{{ item.is_active|yesno:'1,0' }}" data-change="{{ item.change|stringformat:'s' }}" class="{% if item.is_active and item.change_type == 0 %}rt-green{% elif item.is_active and item.change_type == 1 %}rt-red{% elif item.is_active and item.change_type == 2 %}rt-amber{% elif item.is_active and item.change_type == 3 %}rt-blue{% elif item.is_active and item.change_type == 4 %}rt-cyan{% else %}rt-grey{% endif %}">
 			<td data-order="{{ item.date|date:'U' }}">
 				<div style="font-weight:600;color:var(--ink)">{{item.date|localtime|date:"M d, Y"}}</div>
 				<div class="mut" style="font-size:11.5px">{{ item.date|localtime|date:"h:i A" }} · {{ item.date|naturaltime }}</div>
@@ -75,6 +75,59 @@
 
 {% block includejs %}
 <script type="text/javascript">
+// Print header. With From/To dates chosen it shows that period: opening balance,
+// the period's totals and the closing balance (active entries only, as the balance is).
+function ledgerPrintHead(t) {
+	function inr(v) { return Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
+	var esc = function (s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; };
+	var head = '<div style="text-align:center; margin-bottom:20px;">' +
+		'<h2 style="margin:0;">{{ request.user.userprofile.business_title|escapejs }}</h2>' +
+		'<p style="margin:4px 0; color:#666; font-size:13px;">{{ request.user.userprofile.business_address|escapejs }}</p>' +
+		'<p style="margin:2px 0; color:#666; font-size:13px;">' +
+			'Phone: {{ request.user.userprofile.business_phone|escapejs }}' +
+			'{% if request.user.userprofile.business_gst %} | GSTIN: {{ request.user.userprofile.business_gst|escapejs }}{% endif %}' +
+			'{% if request.user.userprofile.business_brand %} | Brand: {{ request.user.userprofile.business_brand|escapejs }}{% endif %}' +
+		'</p>' +
+		'<hr style="margin:10px 0;">' +
+		'<h4 style="margin:0;">Book Details - {{ book.customer.customer_name|escapejs }}</h4>';
+	var period = t.getPeriodText();
+	if (!period) {
+		return head +
+			'<div style="display:flex; justify-content:center; gap:30px; margin-top:10px; font-size:14px;">' +
+				'<span style="color:#dc3545;"><strong>Total Sales:</strong> &#8377; {{ total_purchased|default:0|inrs }}</span>' +
+				'<span style="color:#28a745;"><strong>Total Paid:</strong> &#8377; {{ total_paid|default:0|inrs }}</span>' +
+				'<span style="color:#fd7e14;"><strong>Returned:</strong> &#8377; {{ total_returned|default:0|inrs }}</span>' +
+				'<span><strong>Balance:</strong> &#8377; {{ book.current_balance|inrs }}</span>' +
+			'</div>' +
+			'<hr style="margin-top:10px;">' +
+		'</div>';
+	}
+	var b = t.getRange(), opening = 0, sums = { 0: 0, 1: 0, 2: 0, 3: 0 };
+	document.querySelectorAll('#inventory-logs-table tbody tr').forEach(function (tr) {
+		var type = +tr.getAttribute('data-type'), amt = parseFloat(tr.getAttribute('data-change')) || 0;
+		var ts = parseFloat(tr.cells[0].getAttribute('data-order'));
+		if (tr.getAttribute('data-active') !== '1' || !(type in sums) || isNaN(ts)) return;
+		if (ts < b.lo) opening += amt;
+		else if (ts < b.hi) sums[type] += amt;
+	});
+	var closing = opening + sums[0] + sums[1] + sums[2] + sums[3];
+	// With a type filter (?filter=paid…) the page holds only that type, so balances
+	// can't be worked out from it: show just the period totals then.
+	var allRows = {% with f=request.GET.filter %}{% if f == 'paid' or f == 'purchased' or f == 'returned' or f == 'others' %}false{% else %}true{% endif %}{% endwith %};
+	return head +
+		'<p style="margin:8px 0 0; font-size:14px;"><strong>Period:</strong> ' + esc(period) + '</p>' +
+		'<div style="display:flex; justify-content:center; flex-wrap:wrap; gap:24px; margin-top:10px; font-size:14px;">' +
+			(allRows ? '<span><strong>Opening balance:</strong> &#8377; ' + inr(opening) + '</span>' : '') +
+			'<span style="color:#dc3545;"><strong>Sales:</strong> &#8377; ' + inr(Math.abs(sums[1])) + '</span>' +
+			'<span style="color:#28a745;"><strong>Paid:</strong> &#8377; ' + inr(Math.abs(sums[0])) + '</span>' +
+			'<span style="color:#fd7e14;"><strong>Returned:</strong> &#8377; ' + inr(Math.abs(sums[2])) + '</span>' +
+			'<span style="color:#0d6efd;"><strong>Others:</strong> &#8377; ' + inr(Math.abs(sums[3])) + '</span>' +
+			(allRows ? '<span><strong>Closing balance:</strong> &#8377; ' + inr(closing) + '</span>' : '') +
+		'</div>' +
+		'<hr style="margin-top:10px;">' +
+	'</div>';
+}
+
 document.addEventListener('DOMContentLoaded', function () {
 	GSTable.enhance('#inventory-logs-table', {
 		pageSize: 25, search: true, sort: true,
@@ -83,24 +136,9 @@ document.addEventListener('DOMContentLoaded', function () {
 		searchPlaceholder: 'Search ledger…',
 		exportName: 'book-logs-{{ book.customer.customer_name|escapejs }}',
 		printTitle: 'Book Details - {{ book.customer.customer_name|escapejs }}',
-		printHeadHtml: '<div style="text-align:center; margin-bottom:20px;">' +
-			'<h2 style="margin:0;">{{ request.user.userprofile.business_title|escapejs }}</h2>' +
-			'<p style="margin:4px 0; color:#666; font-size:13px;">{{ request.user.userprofile.business_address|escapejs }}</p>' +
-			'<p style="margin:2px 0; color:#666; font-size:13px;">' +
-				'Phone: {{ request.user.userprofile.business_phone|escapejs }}' +
-				'{% if request.user.userprofile.business_gst %} | GSTIN: {{ request.user.userprofile.business_gst|escapejs }}{% endif %}' +
-				'{% if request.user.userprofile.business_brand %} | Brand: {{ request.user.userprofile.business_brand|escapejs }}{% endif %}' +
-			'</p>' +
-			'<hr style="margin:10px 0;">' +
-			'<h4 style="margin:0;">Book Details - {{ book.customer.customer_name|escapejs }}</h4>' +
-			'<div style="display:flex; justify-content:center; gap:30px; margin-top:10px; font-size:14px;">' +
-				'<span style="color:#dc3545;"><strong>Total Sales:</strong> &#8377; {{ total_purchased|default:0|inrs }}</span>' +
-				'<span style="color:#28a745;"><strong>Total Paid:</strong> &#8377; {{ total_paid|default:0|inrs }}</span>' +
-				'<span style="color:#fd7e14;"><strong>Returned:</strong> &#8377; {{ total_returned|default:0|inrs }}</span>' +
-				'<span><strong>Balance:</strong> &#8377; {{ book.current_balance|inrs }}</span>' +
-			'</div>' +
-			'<hr style="margin-top:10px;">' +
-		'</div>'
+		dateRange: { col: 0 },
+		printTotalCol: 2,
+		printHeadHtml: ledgerPrintHead
 	});
 });
 

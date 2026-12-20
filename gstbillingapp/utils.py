@@ -896,3 +896,38 @@ def get_vendor_instance(vendor, request):
     else:
         vendor_instance = VendorPurchase.objects.get(user=request.user, id=vendor)
     return vendor_instance
+
+# ================ Date filter (list pages) =====================
+def filter_by_date(qs, field, date_filter, start_date='', end_date=''):
+    """The Today / This week / This month / Custom date filter of the list pages
+    (invoices, quotations, all book details) and their AJAX twins, in one place.
+
+    `field` is the date to compare: 'invoice_date' for a date column, 'date__date'
+    for a datetime one. Days are the business's own (Asia/Kolkata): timezone.localdate(),
+    not timezone.now().date(), which is still yesterday until 05:30. With Custom,
+    either date may be left empty (From alone = from that day on, To alone = up to
+    that day); a value that isn't a real date is ignored."""
+    import datetime as _dt
+    from django.utils import timezone as _tz
+
+    if not date_filter or date_filter == 'all':
+        return qs
+    today = _tz.localdate()
+    if date_filter == 'today':
+        return qs.filter(**{field: today})
+    if date_filter == 'week':
+        return qs.filter(**{field + '__gte': today - _dt.timedelta(days=today.weekday())})
+    if date_filter == 'month':
+        return qs.filter(**{field + '__gte': today.replace(day=1)})
+    if date_filter == 'custom':
+        def day(value):
+            try:
+                return _dt.date.fromisoformat((value or '').strip())
+            except ValueError:
+                return None
+        start, end = day(start_date), day(end_date)
+        if start:
+            qs = qs.filter(**{field + '__gte': start})
+        if end:
+            qs = qs.filter(**{field + '__lte': end})
+    return qs

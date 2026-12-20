@@ -11,7 +11,12 @@
         sort: true,              // click-to-sort headers (data-nosort to skip a th)
         exportCsv: true, print: true,
         exportName: 'book-logs',
-        printTitle: 'Book logs', printSubtitle: '...'
+        printTitle: 'Book logs', printSubtitle: '...',
+        links: [{href: '/x', html: 'Label'}],   // extra toolbar buttons
+        dateRange: {col: 0},     // From/To boxes on a column whose cells carry
+                                 // data-order="<unix seconds>"; CSV + print follow it
+        printHeadHtml: '...',    // or function (api) {...} returning the header
+        printTotalCol: 2         // Grand total row in print, summing that column
      });
      t.getVisibleRows();  // rows matching the current search (all pages)
      t.exportCSV(); t.print(); t.refresh();
@@ -61,7 +66,11 @@
         ? document.querySelector(opts.searchInput) : opts.searchInput;
     }
     var links = opts.links || [];   // extra toolbar links: [{href, html}]
-    var needToolbar = (opts.search !== false && !searchInput) || opts.exportCsv || opts.print || links.length;
+    // opts.dateRange: {col: n} — From/To date boxes filtering on column n, whose cells
+    // carry data-order="<unix seconds>". Search, CSV and Print all follow it.
+    var rangeCol = opts.dateRange ? opts.dateRange.col : -1;
+    var fromInput = null, toInput = null, rangeClear = null;
+    var needToolbar = (opts.search !== false && !searchInput) || opts.exportCsv || opts.print || links.length || rangeCol >= 0;
     if (needToolbar) {
       toolbar = el('div', 'gstable-bar');
       if (opts.search !== false && !searchInput) {
@@ -72,6 +81,19 @@
         searchInput.placeholder = opts.searchPlaceholder || 'Search…';
         box.appendChild(searchInput);
         toolbar.appendChild(box);
+      }
+      if (rangeCol >= 0) {
+        var range = el('div', 'range');
+        range.appendChild(el('span', 'range-k', 'From'));
+        fromInput = el('input'); fromInput.type = 'date'; fromInput.title = 'From date';
+        range.appendChild(fromInput);
+        range.appendChild(el('span', 'range-k', 'To'));
+        toInput = el('input'); toInput.type = 'date'; toInput.title = 'To date';
+        range.appendChild(toInput);
+        rangeClear = el('button', 'range-x', '<i class="fas fa-xmark"></i>');
+        rangeClear.type = 'button'; rangeClear.title = 'Clear dates'; rangeClear.hidden = true;
+        range.appendChild(rangeClear);
+        toolbar.appendChild(range);
       }
       var spacer = el('div', 'gstable-bar-sp'); toolbar.appendChild(spacer);
       links.forEach(function (l) {
@@ -129,13 +151,38 @@
       });
     }
 
+    // The chosen dates as unix-seconds bounds (whole days, the browser's time zone).
+    function dayStart(v) { var p = v.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).getTime() / 1000; }
+    function rangeBounds() {
+      var f = fromInput && fromInput.value, t = toInput && toInput.value;
+      return { from: f || '', to: t || '',
+               lo: f ? dayStart(f) : -Infinity, hi: t ? dayStart(t) + 86400 : Infinity };
+    }
+    function rowTime(r) {
+      var c = r.cells[rangeCol];
+      var n = c ? parseFloat(c.getAttribute('data-order')) : NaN;
+      return isNaN(n) ? null : n;
+    }
     function applyFilter() {
       var q = (searchInput && searchInput.value || '').trim().toLowerCase();
-      if (!q) { filtered = allRows.slice(); }
-      else {
-        filtered = allRows.filter(function (r) { return text(r).toLowerCase().indexOf(q) !== -1; });
-      }
+      var b = rangeBounds(), ranged = rangeCol >= 0 && (b.from || b.to);
+      filtered = allRows.filter(function (r) {
+        if (q && text(r).toLowerCase().indexOf(q) === -1) return false;
+        if (ranged) {
+          var ts = rowTime(r);
+          if (ts === null || ts < b.lo || ts >= b.hi) return false;
+        }
+        return true;
+      });
+      if (rangeClear) rangeClear.hidden = !(b.from || b.to);
       doSort();
+    }
+    function ddmmyyyy(v) { var p = v.split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
+    function periodText() {
+      var b = rangeBounds();
+      if (!b.from && !b.to) return '';
+      if (b.from && b.to) return ddmmyyyy(b.from) + ' to ' + ddmmyyyy(b.to);
+      return b.from ? 'From ' + ddmmyyyy(b.from) : 'Up to ' + ddmmyyyy(b.to);
     }
 
     function render() {
@@ -174,6 +221,14 @@
     if (searchInput) {
       searchInput.addEventListener('input', function () { applyFilter(); page = 1; render(); });
     }
+    if (fromInput) {
+      [fromInput, toInput].forEach(function (inp) {
+        inp.addEventListener('change', function () { applyFilter(); page = 1; render(); });
+      });
+      rangeClear.addEventListener('click', function () {
+        fromInput.value = ''; toInput.value = ''; applyFilter(); page = 1; render();
+      });
+    }
 
     // ---- export / print --------------------------------------------------
     // columns whose header th carries data-noexport are dropped from CSV/print
@@ -200,6 +255,8 @@
     }
     var api = {
       getVisibleRows: function () { return filtered.slice(); },
+      getRange: rangeBounds,
+      getPeriodText: periodText,
       refresh: function () { allRows = Array.prototype.slice.call(tbody.rows); applyFilter(); render(); },
       exportCSV: function () {
         var rows = [headerLabels()].concat(filtered.map(rowValues));
@@ -224,18 +281,41 @@
           return '<tr><td style="text-align:center">' + (i + 1) + '</td>' +
             rowValues(r).map(function (c) { return '<td>' + (c || '') + '</td>'; }).join('') + '</tr>';
         }).join('') || '<tr><td colspan="' + (heads.length + 1) + '" style="text-align:center;color:#666;padding:16px">No records.</td></tr>';
+        // opts.printTotalCol: a Grand total row summing that column (its cells'
+        // data-order) over the printed rows; rows marked data-active="0" don't count.
+        var foot = '';
+        var tpos = opts.printTotalCol != null ? exportCols().indexOf(opts.printTotalCol) : -1;
+        if (tpos >= 0 && filtered.length) {
+          var sum = 0;
+          filtered.forEach(function (r) {
+            if (r.getAttribute('data-active') === '0') return;
+            var c = r.cells[opts.printTotalCol];
+            var n = c ? parseFloat(c.getAttribute('data-order')) : NaN;
+            if (!isNaN(n)) sum += n;
+          });
+          var after = heads.length - tpos - 1;
+          foot = '<tfoot><tr style="font-weight:bold;background:#f3f4f6">' +
+            '<td colspan="' + (tpos + 1) + '" style="text-align:right">Grand total</td>' +
+            '<td>' + (Math.round(sum * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 }) + '</td>' +
+            (after > 0 ? '<td colspan="' + after + '"></td>' : '') + '</tr></tfoot>';
+        }
         var doc = '<html><head><title>' + (opts.printTitle || 'Print') + '</title><style>' +
           'body{font-family:Arial,Helvetica,sans-serif;margin:16px;color:#111}' +
           'h2{margin:0}p.sub{margin:4px 0 12px;color:#666;font-size:13px}' +
           'table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}' +
           'th,td{border:1px solid #ddd;padding:8px;text-align:left}thead th{background:#343a40;color:#fff}' +
           '@media print{@page{size:A4 landscape;margin:8mm}}</style></head><body>' +
-          (opts.printHeadHtml ||
-            ('<h2>' + (opts.printTitle || '') + '</h2>' +
-             (opts.printSubtitle ? '<p class="sub">' + opts.printSubtitle + '</p>' : ''))) +
+          // printHeadHtml may be a function (called with this api) to build the
+          // header for what is being printed, e.g. totals for the chosen dates.
+          (typeof opts.printHeadHtml === 'function' ? opts.printHeadHtml(api) :
+            (opts.printHeadHtml ||
+              ('<h2>' + (opts.printTitle || '') + '</h2>' +
+               (opts.printSubtitle ? '<p class="sub">' + opts.printSubtitle + '</p>' : ''))) +
+            (periodText() ? '<p style="text-align:center;margin:6px 0;font-size:14px"><strong>Period:</strong> ' +
+                            periodText() + '</p>' : '')) +
           '<table><thead><tr><th style="text-align:center">S.No</th>' +
           heads.map(function (h) { return '<th>' + h + '</th>'; }).join('') +
-          '</tr></thead><tbody>' + body + '</tbody></table></body></html>';
+          '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></body></html>';
         win.document.open(); win.document.write(doc); win.document.close(); win.focus();
         setTimeout(function () { win.print(); win.close(); }, 300);
       }

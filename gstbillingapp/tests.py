@@ -7635,6 +7635,13 @@ class LedgerSheetTests(TestCase):
         r = self.client.get(reverse("book_logs", args=[self.book.id]))
         self.assertContains(r, reverse("book_logs_sheet", args=[self.book.id]))
         self.assertContains(r, "Spreadsheet")
+        # date range filter + the period print header need each row's type/active/amount
+        self.assertContains(r, "dateRange: { col: 0 }")
+        self.assertContains(r, "printTotalCol: 2")
+        self.assertContains(r, 'data-type="0" data-active="1" data-change="300.0"')
+        self.assertContains(r, "var allRows = true;")
+        r = self.client.get(reverse("book_logs", args=[self.book.id]), {"filter": "paid"})
+        self.assertContains(r, "var allRows = false;")
 
     def test_sheet_lists_every_entry_and_locks_invoice_and_waiting_rows(self):
         r = self.client.get(reverse("book_logs_sheet", args=[self.book.id]))
@@ -7777,6 +7784,13 @@ class VendorSheetTests(TestCase):
     def test_vendor_logs_page_has_the_spreadsheet_button(self):
         r = self.client.get(reverse("purchases_vendor_logs", args=[self.vendor.id]))
         self.assertContains(r, reverse("purchases_vendor_sheet", args=[self.vendor.id]))
+        # date range filter + the period print header
+        self.assertContains(r, "dateRange: { col: 0 }")
+        self.assertContains(r, "printTotalCol: 2")
+        self.assertContains(r, 'data-type="0" data-change="400.0"')
+        self.assertContains(r, "var allRows = true;")
+        r = self.client.get(reverse("purchases_vendor_logs", args=[self.vendor.id]), {"filter": "paid"})
+        self.assertContains(r, "var allRows = false;")
 
     def test_sheet_shows_the_vendor_entries(self):
         r = self.client.get(reverse("purchases_vendor_sheet", args=[self.vendor.id]))
@@ -7819,3 +7833,59 @@ class VendorSheetTests(TestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.get(reverse("purchases_vendor_sheet", args=[self.vendor.id])).status_code, 404)
         self.assertEqual(self.save([{"key": "x", "id": self.buy.id, "delete": True}]).status_code, 404)
+
+
+class DateFilterTests(TestCase):
+    """The Custom date filter on the list pages: either date may be left empty."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import UserProfile
+        cls.owner = User.objects.create_user("datefilt", password="pw12345!")
+        UserProfile.objects.get_or_create(user=cls.owner)
+        cust = Customer.objects.create(user=cls.owner, customer_name="Ambal")
+        book = Book.objects.create(user=cls.owner, customer=cust)
+        tz = timezone.get_current_timezone()
+        for d, desc in ((datetime.datetime(2025, 6, 27, 10), "old"),
+                        (datetime.datetime(2026, 4, 14, 0, 30), "start-day"),
+                        (datetime.datetime(2026, 8, 1, 10), "new")):
+            BookLog.objects.create(parent_book=book, change_type=1, change=100,
+                                   description=desc, date=timezone.make_aware(d, tz))
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+
+    def shown(self, **params):
+        from .utils import filter_by_date
+        qs = BookLog.objects.filter(parent_book__user=self.owner)
+        return set(filter_by_date(qs, 'date__date', 'custom', params.get('start', ''),
+                                  params.get('end', '')).values_list('description', flat=True))
+
+    def test_from_date_alone_filters(self):
+        # The reported bug: From 14-04-2026 with no To date showed 2025 rows.
+        self.assertEqual(self.shown(start='2026-04-14'), {"start-day", "new"})
+
+    def test_to_date_alone_filters(self):
+        self.assertEqual(self.shown(end='2026-04-14'), {"old", "start-day"})
+
+    def test_both_dates_and_a_bad_date(self):
+        self.assertEqual(self.shown(start='2026-04-14', end='2026-04-14'), {"start-day"})
+        self.assertEqual(self.shown(start='not-a-date'), {"old", "start-day", "new"})
+
+    def test_all_book_details_page_uses_it(self):
+        r = self.client.get(reverse("book_logs_full"), {"date_filter": "custom",
+                                                       "start_date": "2026-04-14", "end_date": ""})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual({e.description for e in r.context["page_obj"]}, {"start-day", "new"})
+        self.assertEqual(r.context["total_count"], 2)
+        self.assertEqual(r.context["total_purchased"], 200)     # the cards follow the filter
+
+    def test_today_is_the_india_day(self):
+        from .utils import filter_by_date
+        # 00:30 IST on 14 Apr is still 13 Apr in UTC; "today" must be the IST day.
+        with mock.patch("django.utils.timezone.now",
+                        return_value=timezone.make_aware(datetime.datetime(2026, 4, 14, 0, 45),
+                                                         timezone.get_current_timezone())):
+            qs = BookLog.objects.filter(parent_book__user=self.owner)
+            got = set(filter_by_date(qs, 'date__date', 'today').values_list('description', flat=True))
+        self.assertEqual(got, {"start-day"})

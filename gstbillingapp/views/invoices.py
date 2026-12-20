@@ -31,6 +31,7 @@ from ..utils import remove_book_entries_for_invoice
 from ..utils import recompute_invoice_data
 from ..utils import find_matching_customer
 from ..utils import json_compact
+from ..utils import filter_by_date
 
 # Third-party libraries
 import json
@@ -174,19 +175,7 @@ def _filtered_invoices(request, search_value=''):
         ).values_list('associated_invoice_id', flat=True))
         qs = qs.filter(books_reflected=True).exclude(id__in=existing_invoice_ids)
 
-    if date_filter and date_filter != 'all':
-        if date_filter == 'today':
-            qs = qs.filter(invoice_date=timezone.now().date())
-        elif date_filter == 'week':
-            week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-            qs = qs.filter(invoice_date__gte=week_start)
-        elif date_filter == 'month':
-            qs = qs.filter(invoice_date__gte=timezone.now().date().replace(day=1))
-        elif date_filter == 'custom' and start_date and end_date:
-            try:
-                qs = qs.filter(invoice_date__gte=start_date, invoice_date__lte=end_date)
-            except Exception:
-                pass
+    qs = filter_by_date(qs, 'invoice_date', date_filter, start_date, end_date)
 
     if search_value:
         qs = qs.filter(
@@ -368,21 +357,7 @@ def invoices_ajax(request):
             queryset = queryset.filter(books_reflected=True).exclude(id__in=existing_invoice_ids)
         
         # Apply date filters
-        if date_filter and date_filter != 'all':
-            if date_filter == 'today':
-                today = timezone.now().date()
-                queryset = queryset.filter(invoice_date=today)
-            elif date_filter == 'week':
-                week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-                queryset = queryset.filter(invoice_date__gte=week_start)
-            elif date_filter == 'month':
-                month_start = timezone.now().date().replace(day=1)
-                queryset = queryset.filter(invoice_date__gte=month_start)
-            elif date_filter == 'custom' and start_date and end_date:
-                try:
-                    queryset = queryset.filter(invoice_date__gte=start_date, invoice_date__lte=end_date)
-                except:
-                    pass
+        queryset = filter_by_date(queryset, 'invoice_date', date_filter, start_date, end_date)
         
         # Apply search filter
         if search_value:

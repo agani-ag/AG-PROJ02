@@ -26,6 +26,7 @@ from ..utils import (
 from ..templatetags.money import format_inr_smart
 from ..syncup_messages import delete_booklog
 from .. import ledger_sheet
+from ..utils import filter_by_date
 
 # Python imports
 import json
@@ -263,19 +264,7 @@ def _filtered_book_logs_full(request):
         except (ValueError, TypeError):
             pass
 
-    if date_filter and date_filter != 'all':
-        if date_filter == 'today':
-            qs = qs.filter(date__date=timezone.now().date())
-        elif date_filter == 'week':
-            week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-            qs = qs.filter(date__date__gte=week_start)
-        elif date_filter == 'month':
-            qs = qs.filter(date__date__gte=timezone.now().date().replace(day=1))
-        elif date_filter == 'custom' and start_date and end_date:
-            try:
-                qs = qs.filter(date__date__gte=start_date, date__date__lte=end_date)
-            except Exception:
-                pass
+    qs = filter_by_date(qs, 'date__date', date_filter, start_date, end_date)
 
     if q:
         qs = qs.filter(
@@ -382,21 +371,7 @@ def book_logs_full_ajax(request):
                 pass
         
         # Apply date filters
-        if date_filter and date_filter != 'all':
-            if date_filter == 'today':
-                today = timezone.now().date()
-                queryset = queryset.filter(date__date=today)
-            elif date_filter == 'week':
-                week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-                queryset = queryset.filter(date__date__gte=week_start)
-            elif date_filter == 'month':
-                month_start = timezone.now().date().replace(day=1)
-                queryset = queryset.filter(date__date__gte=month_start)
-            elif date_filter == 'custom' and start_date and end_date:
-                try:
-                    queryset = queryset.filter(date__date__gte=start_date, date__date__lte=end_date)
-                except:
-                    pass
+        queryset = filter_by_date(queryset, 'date__date', date_filter, start_date, end_date)
         
         # Apply search filter
         if search_value:

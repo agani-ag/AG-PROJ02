@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import render, redirect, get_object_or_404
 from django.db import transaction
 from django.utils import timezone
+from ..utils import filter_by_date
 from django.urls import reverse
 
 # Models
@@ -219,19 +220,7 @@ def _filtered_quotations(request, search_value=''):
     elif status_filter == 'converted':
         qs = qs.filter(status='CONVERTED')
 
-    if date_filter and date_filter != 'all':
-        if date_filter == 'today':
-            qs = qs.filter(quotation_date=timezone.now().date())
-        elif date_filter == 'week':
-            week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-            qs = qs.filter(quotation_date__gte=week_start)
-        elif date_filter == 'month':
-            qs = qs.filter(quotation_date__gte=timezone.now().date().replace(day=1))
-        elif date_filter == 'custom' and start_date and end_date:
-            try:
-                qs = qs.filter(quotation_date__gte=start_date, quotation_date__lte=end_date)
-            except Exception:
-                pass
+    qs = filter_by_date(qs, 'quotation_date', date_filter, start_date, end_date)
 
     if search_value:
         qs = qs.filter(
@@ -398,21 +387,7 @@ def quotations_ajax(request):
             queryset = queryset.filter(status='CONVERTED')
         
         # Apply date filters
-        if date_filter and date_filter != 'all':
-            if date_filter == 'today':
-                today = timezone.now().date()
-                queryset = queryset.filter(quotation_date=today)
-            elif date_filter == 'week':
-                week_start = timezone.now().date() - timedelta(days=timezone.now().weekday())
-                queryset = queryset.filter(quotation_date__gte=week_start)
-            elif date_filter == 'month':
-                month_start = timezone.now().date().replace(day=1)
-                queryset = queryset.filter(quotation_date__gte=month_start)
-            elif date_filter == 'custom' and start_date and end_date:
-                try:
-                    queryset = queryset.filter(quotation_date__gte=start_date, quotation_date__lte=end_date)
-                except:
-                    pass
+        queryset = filter_by_date(queryset, 'quotation_date', date_filter, start_date, end_date)
         
         # Apply search filter
         if search_value:
